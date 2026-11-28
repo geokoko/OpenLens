@@ -18,14 +18,14 @@
 
 \begin{document}
 
-\title{Seeing a Smile at the Edge:\\ An Energy-Aware Cascade for Assistive Social-Cue Glasses}
+\title{Seeing a Smile at the Edge:\\ Energy-Aware, Private AI Glasses\\ for Social Cues and Conversation}
 
 \author{\AuthorBlock}
 
 \maketitle
 
 \begin{abstract}
-People who have difficulty perceiving facial cues in conversation, because of low vision, autism, face blindness or a neurological condition, miss much of the non-verbal feedback that others take for granted. Smart glasses could deliver these cues discreetly, but today's AI glasses stream images to the cloud and run on batteries of less than \SI{1}{\watt\hour}. We ask where the computation of a facial-expression assistant should run, and answer it with measurements on a \$15 Raspberry Pi Zero 2\,W with a camera module. We compare five partitions, from streaming every frame to a companion device to running everything on the glasses, and propose a cascade: a scan/engage state machine wakes the pipeline only when a face is close enough, an INT8 network on the glasses classifies the expression, and only uncertain faces (\CascadeEscPct\% of them) are sent as a \CropBytes-byte crop to a larger model on the wearer's phone. The cascade reaches \CascadeAcc\% accuracy on FER2013 (companion alone: \TeacherDeployedAcc\%), sends \CascadeKBmin\,KB per minute of conversation instead of \StreamKBmin\,KB, and never sends a camera frame: only the uncertain faces leave the glasses, as small crops. The same face detector also tells the wearer when someone approaches, faces them, nods or shakes their head, at no extra model cost; because nods are faster than the expression loop, we measure how the detector's rate and resolution trade gesture recall for energy. Along the way we document three obstacles: a published blendshape result that does not reproduce, an INT8 accuracy collapse of MobileNetV3 that we trace and fix, and head gestures too fast for the expression loop.
+People who have difficulty perceiving facial cues in conversation, because of low vision, autism, face blindness or a neurological condition, miss much of the non-verbal feedback that others take for granted. Smart glasses could deliver these cues discreetly, but today's AI glasses stream images to the cloud and run on batteries of less than \SI{1}{\watt\hour}. We ask where the computation of a facial-expression assistant should run, and answer it with measurements on a \$15 Raspberry Pi Zero 2\,W with a camera module. We compare five partitions, from streaming every frame to a companion device to running everything on the glasses, and propose a cascade: a scan/engage state machine wakes the pipeline only when a face is close enough, an INT8 network on the glasses classifies the expression, and only uncertain faces (\CascadeEscPct\% of them) are sent as a \CropBytes-byte crop to a larger model on the wearer's phone. The cascade reaches \CascadeAcc\% accuracy on FER2013 (companion alone: \TeacherDeployedAcc\%), sends \CascadeKBmin\,KB per minute of conversation instead of \StreamKBmin\,KB, and never sends a camera frame: only the uncertain faces leave the glasses, as small crops. The same face detector also tells the wearer when someone approaches, faces them, nods or shakes their head, at no extra model cost; because nods are faster than the expression loop, we measure how the detector's rate and resolution trade gesture recall for energy. Along the way we document four obstacles: a published blendshape result that does not reproduce, an INT8 accuracy collapse of MobileNetV3 that we trace and fix, head gestures too fast for the expression loop, and a prompt that made the vision model see things that were not there. Finally, the same split makes the glasses a general private AI device: with networking switched off, open-weights models on the phone side caption speech, translate, suggest replies informed by the glasses' cues, and describe a scene on request.
 \end{abstract}
 
 \section{Introduction and goals}
@@ -43,8 +43,9 @@ These requirements conflict: a bigger model on a phone or server is more accurat
 (ii) a cascade with a scan/engage state machine and confidence-gated escalation, tuned on validation data and evaluated on held-out data;
 (iii) head cues (approach, facing, nod, shake) derived from the face detector's output, with a measured trade-off between detector rate, resolution and gesture recall;
 (iv) an energy model built from measured per-stage CPU time and published power figures, with a $\pm$50\% sensitivity analysis;
-(v) a data-management design in which, in normal operation, no image leaves the device; and
-(vi) an open-source implementation.
+(v) a data-management design in which, in normal operation, no image leaves the device;
+(vi) a measured feasibility study of a phone-side, open-weights assistant (captions, translation, reply suggestions using the glasses' cues, scene description) that runs with no network at all; and
+(vii) an open-source implementation.
 
 \section{System architecture}
 
@@ -198,10 +199,40 @@ Without a power meter we combine measured \emph{activity} with published \emph{p
 
 \textbf{The platform floor dominates.} The marginal power of the best configuration is \PowCnn\,mW, while the idle board and camera draw about \SI{1.3}{\watt}. On a Ray-Ban-sized \SI{0.78}{\watt\hour} cell the glasses would last \HoursRayBanCnn\,h; on Envision's \SI{2.96}{\watt\hour} battery \HoursEnvisionCnn\,h. The software optimisations in this paper reduce the \emph{marginal} cost several-fold, but the Pi Zero is a development stand-in: a production device needs a microcontroller-class SoC with a small neural accelerator and an always-on, low-resolution wake-up camera, for which our marginal figures are the relevant budget.
 
+\section{From cue glasses to private AI glasses}
+\label{sec:vision}
+
+The split above is not specific to faces. The glasses are a low-power sensor and cue device; the phone is a private hub that runs open-weights models; the only path between them is the local link, and the phone application needs no internet permission, so no audio or video can leave the wearer's devices. Two design choices follow from the measurements of this paper. \emph{Audio is captured by the phone, not the glasses:} streaming \SI{16}{\kilo\hertz} speech from the glasses would keep the radio busy at \SI{256}{\kilo\bit\per\second}, far above the escalated crops, while the phone's microphone hears the conversation at no cost to the glasses' battery. \emph{Frames are sent only on request:} a question such as ``what is in front of me?'' sends one frame, the analogue of an escalation the wearer chooses.
+
+\textbf{Feasibility.} We ran the phone side on a workstation restricted to \AsstThreads{} CPU threads and no GPU, \AsstOffline{} (\cref{tab:assistant}): Whisper-small~\cite{radford2023whisper} for speech recognition and Gemma~3~\cite{gemma2025gemma3} with 1 and 4 billion parameters, 4-bit quantised, in llama.cpp. The tasks are captions, translation of a Greek sentence, three reply suggestions conditioned on what the partner said \emph{and} on the glasses' cues (``smiling, facing you, nodded''), and a one-sentence scene description from one frame. Desktop cores are faster than a phone's, so these latencies are a lower bound for a phone CPU; phones with neural accelerators may do better.
+
+\textbf{Findings.} Captions run at about a quarter of real time, and suggestions and translations arrive within one to four seconds, so the conversational features are practical on a phone-class CPU. The 4B model's suggestions fitted both the words and the cues; the 1B model's ignored them (``Busy, thanks'' to a smiling invitation) until the prompt asked explicitly for replies that fit what was said and how the other person looked. Scene description is different: encoding one image takes about \LlmFourDescribeFirst\,s on four threads, so it needs the phone's GPU or NPU, while the glasses already answer the common questions (is someone there, facing me, nodding, smiling) in milliseconds. \emph{Obstacle 4: the prompt can make the model see things.} Our first scene prompt asked for ``people, where they are, and what they are doing''; for a frame with a single face on a grey background the model replied that people were standing in a street. Asking it to describe only what is clearly visible fixed the scene, but it still added glasses the person did not wear. A device that tells a blind wearer what is in front of them must therefore never presuppose content in its prompts, and should report its own uncertainty.
+
+\begin{table}[t]
+\centering
+\caption{Phone-side assistant on \AsstThreads{} desktop CPU threads, networking off. Latency to the first word and to the full answer; median of three runs.}
+\label{tab:assistant}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Task & Model (on disk) & first (s) & total (s) \\
+\midrule
+Captions, English (\AsrEnAudio\,s) & Whisper-small (\AsrMB\,MB) & -- & \AsrEnWall \\
+Captions, Greek$^\dagger$ (\AsrElAudio\,s) & Whisper-small & -- & \AsrElWall \\
+Reply suggestions & Gemma 3 1B (\LlmOneMB\,MB) & \LlmOneSuggestFirst & \LlmOneSuggestTotal \\
+Reply suggestions & Gemma 3 4B (\LlmFourMB\,MB) & \LlmFourSuggestFirst & \LlmFourSuggestTotal \\
+Greek$\rightarrow$English text & Gemma 3 1B & \LlmOneTranslateFirst & \LlmOneTranslateTotal \\
+Greek$\rightarrow$English text & Gemma 3 4B & \LlmFourTranslateFirst & \LlmFourTranslateTotal \\
+Scene description (1 frame) & Gemma 3 4B + vision & \LlmFourDescribeFirst & \LlmFourDescribeTotal \\
+\bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize Resident memory: Gemma 3 1B \LlmOneRss\,MB, 4B with vision \LlmFourRss\,MB. Speech is synthesised; $^\dagger$the synthetic Greek voice is too robotic for a meaningful transcript, so only its latency is reported.}
+\end{table}
+
 \section{Data management}
 
 \textbf{Volumes and rates.} The camera produces \SI{460}{\kilo\byte} of YUV per frame; streaming JPEG frames at 4\,Hz would move \KBStream\,KB per minute. In the cascade, data volume is proportional to uncertainty, not to time: \KBCascade\,KB per minute of conversation and nothing in SCAN.
-\textbf{Locations and formats.} \emph{Glasses:} frames live only in two camera buffers in RAM and are overwritten within a second; the crop is a 2,304-byte array; blendshapes are 52 bytes. \emph{Link:} escalations are a 5-byte header plus a greyscale JPEG crop; the reply is two bytes (class, confidence). \emph{Companion:} decodes, classifies and discards; nothing is written to storage. \emph{Cloud:} none.
+\textbf{Locations and formats.} \emph{Glasses:} frames live only in two camera buffers in RAM and are overwritten within a second; the crop is a 2,304-byte array; blendshapes are 52 bytes. \emph{Link:} escalations are a 5-byte header plus a greyscale JPEG crop; the reply is two bytes (class, confidence). \emph{Companion:} decodes, classifies and discards; nothing is written to storage. Speech is recognised on the phone and kept only as the recent text the assistant needs; frames for scene questions are sent only when the wearer asks and are discarded after the answer. \emph{Cloud:} none.
 \textbf{Retention.} Zero for images. The only persistent record is optional: a local log of the mood cues with timestamps, kept on the wearer's device for the wearer.
 \textbf{Head-cue recordings.} The \CueMinutes{} minutes of evaluation video show only the author, stay on the workstation and are not published; the glasses store none.
 \textbf{Training data.} FER2013 (\num{35887} images) is used offline on a workstation; models are deployed as files of \DeployedKB\,KB (student) and \TeacherMB\,MB (teacher).
@@ -227,17 +258,17 @@ Ray-Ban Meta & no dedicated feature & cloud & -- \\
 \end{tabular}
 \end{table}
 
-\Cref{tab:products} positions this work. Envision describes facial expressions through a cloud service on Google Glass hardware; OrCam works offline but recognises identities rather than expressions; Superpower Glass, evaluated in a 71-child randomised trial, improved socialisation scores of autistic children~\cite{voss2019superpower} with classification on a phone. Our design is the only one in which expression cues are produced on the glasses by default and images leave the device only when the device itself is unsure, at a bill of materials around \$60.
+\Cref{tab:products} positions this work. Envision describes facial expressions through a cloud service on Google Glass hardware; OrCam works offline but recognises identities rather than expressions; Superpower Glass, evaluated in a 71-child randomised trial, improved socialisation scores of autistic children~\cite{voss2019superpower} with classification on a phone. Mainstream AI glasses such as Ray-Ban Meta offer a general assistant, but it answers through the cloud. Our design is the only one in which expression cues are produced on the glasses by default, images leave the glasses only when the device itself is unsure, and the general assistant runs on the wearer's phone with no network, at a bill of materials around \$60 plus the phone the wearer already owns.
 
 \section{Ethics, regulation and limitations}
 
-The EU AI Act prohibits emotion recognition in workplaces and education, except for medical or safety reasons, and requires deployers to inform the people exposed~\cite{euaiact2024}. Its Recital 18 excludes ``the mere detection of readily apparent expressions \ldots\ such as a frown or a smile'' unless used to infer emotions. We therefore report \emph{expressions and moods} rather than inner emotions, which also answers the scientific critique of inferring emotions from faces~\cite{barrett2019emotional}, and treat the device as assistive technology; we do not claim legal certainty.
+The EU AI Act prohibits emotion recognition in workplaces and education, except for medical or safety reasons, and requires deployers to inform the people exposed~\cite{euaiact2024}. Its Recital 18 excludes ``the mere detection of readily apparent expressions \ldots\ such as a frown or a smile'' unless used to infer emotions. We therefore report \emph{expressions and moods} rather than inner emotions, which also answers the scientific critique of inferring emotions from faces~\cite{barrett2019emotional}, and treat the device as assistive technology; we do not claim legal certainty. The phone-side assistant also processes the partner's \emph{speech}; it is recognised on the phone, kept only as recent text and never recorded, but the partner should be told, as with the camera LED.
 
 \textbf{Limitations.} FER2013 is posed, web-scraped and mostly frontal; a glasses camera sees motion, profile views and backlight, and we could not quantify this domain gap. Demographic bias is not measurable with FER2013. Energy figures are modelled from published measurements, not metered, which is why we only claim results that survive the sensitivity analysis. The head-cue sessions show one person, the author, in front of a static webcam; the wearer's own head motion, several faces and other people's ways of nodding are not covered. No user study has been done; the next step is a co-design session with a local association of blind and visually impaired people and with autistic self-advocates, who must decide which cues are useful at all.
 
 \section{Conclusion and future work}
 
-Asking where a wearable assistant should compute turns a vague ``AI glasses'' idea into measurable engineering. On a \$15 board, a scan/engage state machine, an INT8 MobileNetV2 and confidence-gated escalation deliver companion-level accuracy while sending a small fraction of crops and no frames, and the detector's five face points add approach, facing, nod and shake cues without another model. Next steps are temporal models over short face tracks, a microcontroller-class platform with a neural accelerator, haptic cue design with users, and an open-hardware frame.
+Asking where a wearable assistant should compute turns a vague ``AI glasses'' idea into measurable engineering. On a \$15 board, a scan/engage state machine, an INT8 MobileNetV2 and confidence-gated escalation deliver companion-level accuracy while sending a small fraction of crops and no frames, and the detector's five face points add approach, facing, nod and shake cues without another model. The same split makes the glasses a general, private AI device: open-weights models on the wearer's phone already caption, translate, suggest replies and describe a scene with no network connection. Next steps are temporal models over short face tracks, a microcontroller-class platform with a neural accelerator, haptic cue design with users, and an open-hardware frame.
 
 \section*{Acknowledgment}
 \AcknowledgmentText
