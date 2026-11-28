@@ -35,3 +35,18 @@ Thumbs.db
 
 # Datasets
 datasets/
+
+# Generated results and models
+artifacts/
+.venv/
+
+# LaTeX build output
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.blg
+paper/*.bbl
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
+paper/main.pdf

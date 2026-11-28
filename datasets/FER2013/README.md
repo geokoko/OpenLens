@@ -1,9 +1,10 @@
 # FER2013 dataset
 
-This repository does not include the FER2013 dataset files.
+The images are not committed. Create them with
 
-Download the dataset from Kaggle:
-https://www.kaggle.com/datasets/msambare/fer2013
+    .venv/bin/python -m ml.prepare_fer2013
 
-After downloading, extract the archive into this directory so the layout
-includes the existing `train/` and `test/` folders.
+which downloads the three Parquet files of the Hugging Face mirror
+`Aaryan333/fer2013_train_publicTest_privateTest`, checks each file's SHA-256,
+and writes re-encoded 48x48 PNGs to `train/` (Training), `val/` (PublicTest)
+and `test/` (PrivateTest), one folder per class.

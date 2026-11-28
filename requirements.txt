@@ -1,14 +1,14 @@
-fastapi
-uvicorn[standard]
-torch
-torchvision
-torchaudio
-facenet-pytorch
-opencv-python
-pillow>=10.3.0
-numpy
-scikit-learn
-matplotlib
-seaborn
-httpx
-imbalanced-learn
+# Workstation: training, export, analysis, companion server.
+# PyTorch with CUDA 12.8 wheels:
+#   uv pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0
+torchvision==0.26.0
+opencv-contrib-python==5.1.0.95
+mediapipe==1.2.3
+onnx==1.23.2
+onnxruntime==1.32.0
+scikit-learn==1.9.1
+joblib==1.6.0
+numpy==2.5.5
+matplotlib==3.11.2
+pyarrow==26.0.1
