@@ -18,7 +18,12 @@ Every mode except `stream` runs the SCAN/ENGAGED state machine:
   ENGAGED  face of at least --min-face px: detect + classify at --rate Hz.
   ESCALATE (cascade only) one crop round-trip to the companion.
 
-The wearer gets a cue only when the smoothed mood changes. The run writes a
+Head cues (device/cues.py) come from the detector's five face points at no
+extra model cost: approaching / moving away, facing you / turned away, nod
+and shake. Nods are faster than the expression loop, so in ENGAGED the
+detector can run at --pose-rate while the classifier stays at --rate.
+
+The wearer gets a mood cue only when the smoothed mood changes. The run writes a
 JSON report with per-stage wall/CPU time, state dwell times, bytes on the
 wire and peak memory.
 """
@@ -42,6 +47,7 @@ from threadpoolctl import threadpool_limits
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from device.cues import CueTracker  # noqa: E402
 from device.protocol import MSG_CROP, MSG_FRAME, recv_reply, send_msg  # noqa: E402
 
 ASSETS = ROOT / "assets"
@@ -103,14 +109,14 @@ class Camera:
 
 # ------------------------------------------------------------------- stages
 class Detector:
-    """YuNet on a grey image; returns the largest face box in main-image pixels."""
+    """YuNet on a grey image; returns the largest face (box, score, five points) in main-image pixels."""
 
     def __init__(self, threads: int):
         cv2.setNumThreads(threads)
         self.net = cv2.FaceDetectorYN.create(str(ASSETS / "face_detection_yunet_2023mar.onnx"), "", SCAN_SIZE,
                                              score_threshold=0.6, nms_threshold=0.3, top_k=5)
 
-    def __call__(self, grey: np.ndarray) -> tuple[np.ndarray, float] | None:
+    def __call__(self, grey: np.ndarray) -> tuple[np.ndarray, float, np.ndarray] | None:
         h, w = grey.shape
         self.net.setInputSize((w, h))
         _, faces = self.net.detect(cv2.cvtColor(grey, cv2.COLOR_GRAY2BGR))
@@ -118,7 +124,7 @@ class Detector:
             return None
         best = max(faces, key=lambda f: f[2] * f[3])
         scale = MAIN_SIZE[0] / w
-        return best[:4] * scale, float(best[14])
+        return best[:4] * scale, float(best[14]), best[4:14] * scale
 
 
 def face_crop(main_grey: np.ndarray, box: np.ndarray, margin: float = 0.2) -> np.ndarray:
@@ -257,6 +263,10 @@ def main() -> None:
     ap.add_argument("--companion", help="host:port of the companion server (stream/crop/cascade)")
     ap.add_argument("--seconds", type=float, default=120)
     ap.add_argument("--rate", type=float, default=4.0, help="ENGAGED classification rate (Hz)")
+    ap.add_argument("--pose-rate", type=float, default=None,
+                    help="ENGAGED detector rate for head cues (Hz, >= --rate; default --rate; 0 disables head cues)")
+    ap.add_argument("--pose-input", choices=["lores", "main"], default="lores",
+                    help="ENGAGED detector input: 320x240 lores or 640x480 main (finer points, ~4x cost)")
     ap.add_argument("--scan-period", type=float, default=1.0, help="SCAN detector period (s)")
     ap.add_argument("--min-face", type=int, default=40, help="smallest face width (main px) to engage")
     ap.add_argument("--lost-after", type=float, default=3.0, help="seconds without a face before SCAN")
@@ -265,6 +275,9 @@ def main() -> None:
     ap.add_argument("--out", default="run.json")
     args = ap.parse_args()
 
+    pose_rate = args.rate if args.pose_rate is None else args.pose_rate
+    if pose_rate and pose_rate < args.rate:
+        ap.error("--pose-rate must be 0 or at least --rate")
     needs_companion = args.mode in ("stream", "crop") or (args.mode == "cascade" and args.companion)
     if args.mode in ("stream", "crop") and not args.companion:
         ap.error(f"--mode {args.mode} needs --companion")
@@ -280,13 +293,19 @@ def main() -> None:
     local = args.local if args.mode == "cascade" else args.mode
     cnn = CnnClassifier(args.threads, Path(args.cnn_model)) if local == "cnn" else None
     blend = BlendClassifier(args.threads) if local == "blend" else None
+    head = CueTracker() if pose_rate and args.mode != "stream" else None
+    engaged_period = 1 / max(args.rate, pose_rate or 0)
+
+    def cue_out(cue: dict) -> None:
+        m.cues.append(cue)
+        print(f"[{cue['t']:7.2f}s] cue: " + " ".join(str(v) for k, v in cue.items() if k != "t"), flush=True)
 
     def send(kind: int, payload: bytes) -> tuple[int, float]:
         m.payload_bytes += len(payload) + 5
         send_msg(sock, kind, payload)
         return recv_reply(sock)
 
-    state, last_face = "SCAN", 0.0
+    state, last_face, next_classify = "SCAN", 0.0, 0.0
     prev_state, prev_tick = None, None
     ema, mood, pending, pending_n = None, None, None, 0
     rx0, tx0 = net_bytes()
@@ -314,14 +333,26 @@ def main() -> None:
                 m.counts["frames_sent"] += 1
                 period = 1 / args.rate
             else:
-                grey_in = lores if state == "ENGAGED" else cv2.resize(lores, SCAN_SIZE, interpolation=cv2.INTER_AREA)
+                if state == "SCAN":
+                    grey_in = cv2.resize(lores, SCAN_SIZE, interpolation=cv2.INTER_AREA)
+                else:
+                    grey_in = main_grey if args.pose_input == "main" else lores
                 found = m.timed(f"detect_{state.lower()}", detector, grey_in)
                 if found is not None and found[0][2] >= args.min_face:
                     last_face = tick
                     if state == "SCAN":
                         state = "ENGAGED"
-                        cam.set_rate(max(args.rate, 2.0))
+                        cam.set_rate(max(1 / engaged_period, 2.0))
                         m.counts["engage"] += 1
+                    if head is not None:
+                        for kind in m.timed("head_cues", head.update, tick - t_start, found[0], found[2]):
+                            cue_out(dict(t=round(tick - t_start, 2), cue=kind))
+                    # The classifier keeps its own schedule at --rate; the
+                    # extra ticks only feed the head cues.
+                    if tick < next_classify - engaged_period / 2:
+                        next_tick = tick + engaged_period
+                        continue
+                    next_classify = max(next_classify + 1 / args.rate, tick + engaged_period / 2)
                     crop = m.timed("crop", face_crop, main_grey, found[0])
                     if cnn is not None:
                         probs = m.timed("cnn", cnn, crop)
@@ -342,7 +373,10 @@ def main() -> None:
                     state = "SCAN"
                     cam.set_rate(2.0)
                     ema, mood = None, None
-                period = 1 / args.rate if state == "ENGAGED" else args.scan_period
+                    if head is not None:
+                        head.reset()
+                    cue_out(dict(t=round(tick - t_start, 2), cue="left"))
+                period = engaged_period if state == "ENGAGED" else args.scan_period
 
             # Stay silent when unsure; otherwise smooth the mood and cue only on
             # a change that holds for two ticks.
@@ -361,8 +395,7 @@ def main() -> None:
                     cue: dict[str, object] = dict(t=round(tick - t_start, 2), mood=MOODS[cand])
                     if blend is not None:
                         cue["expressions"] = blend.expressions()
-                    m.cues.append(cue)
-                    print(f"[{cue['t']:7.2f}s] cue: {MOODS[cand]} {cue.get('expressions', '')}", flush=True)
+                    cue_out(cue)
 
             next_tick = tick + period
     except (KeyboardInterrupt, EOFError):

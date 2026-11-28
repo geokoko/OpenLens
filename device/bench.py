@@ -32,6 +32,14 @@ from device.glasses import (  # noqa: E402
 DEPLOY = ROOT / "artifacts" / "deploy"
 
 
+def head_step(found):
+    """One CueTracker update per call, on a fresh 10 Hz clock (all three cues evaluated)."""
+    from device.cues import CueTracker
+
+    tracker, clock = CueTracker(), iter(range(10**9))
+    return lambda: tracker.update(next(clock) / 10, found[0], found[2])
+
+
 def bench(fn, *args, n: int, warmup: int = 3) -> dict:
     for _ in range(warmup):
         fn(*args)
@@ -103,6 +111,7 @@ def main() -> None:
             "jpeg_frame_q80": bench(cv2.imencode, ".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 80], n=args.n),
             "jpeg_crop_q90": bench(cv2.imencode, ".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 90], n=args.n),
             "yuv_to_bgr": bench(cv2.cvtColor, main_yuv, cv2.COLOR_YUV2BGR_I420, n=args.n),
+            "head_cues": bench(head_step(found), n=args.n),
         }
         for model in sorted(DEPLOY.glob("student*.onnx")):  # every exported student, FP32 and INT8
             clf = CnnClassifier(threads, model)
