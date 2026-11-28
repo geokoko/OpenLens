@@ -20,6 +20,10 @@ implemented and measured, and the proposed design is a cascade:
   reply is two bytes. Camera frames never leave the glasses.
 - **Silence when unsure**: a cue is given only when the smoothed mood changes
   and the device is confident.
+- **Head cues for free** (`device/cues.py`): the detector's five face points
+  also give *approaching / moving away*, *facing you / turned away*, *nod* and
+  *shake*. Nods are faster than the 4 Hz expression loop, so the detector can
+  run faster than the classifier (`--pose-rate`).
 
 Results on FER2013 (PrivateTest): companion ResNet-18 71.8%, INT8
 MobileNetV2 on the glasses 69.3%, cascade 70.5% with 9% of faces escalated.
@@ -53,6 +57,15 @@ done
 .venv/bin/python -m ml.export                         # ONNX + INT8 recipes -> artifacts/deploy/
 .venv/bin/python -m ml.analyze                        # accuracy, cascade, silence, JPEG sweeps
 .venv/bin/python -m ml.figures
+```
+
+Head cues are evaluated on prompted webcam sessions (the prompt times are the
+labels; recordings stay in `datasets/gestures/`, which is not committed):
+
+```sh
+.venv/bin/python -m tests.test_cues                         # synthetic checks of the cue logic
+.venv/bin/python -m ml.record_gestures --session near1      # ~4 min, follow the prompts
+.venv/bin/python -m ml.eval_cues                            # leave-one-session-out, per rate and input size
 ```
 
 Every choice (seed, INT8 recipe, tree count, cascade threshold) is made on

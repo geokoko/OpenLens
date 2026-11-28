@@ -1,9 +1,7 @@
-"""Paper figures from artifacts/analysis.json (written by ml/analyze.py).
+"""Paper figures from artifacts/analysis.json (ml/analyze.py) and, when it
+exists, artifacts/cues.json (ml/eval_cues.py).
 
   python -m ml.figures        # writes paper/figures/*.pdf
-
-NOTE: written without being executed (no shell in the authoring session).
-Run it once and check the three PDFs before using them.
 """
 
 from __future__ import annotations
@@ -42,7 +40,7 @@ def cascade_figure(a: dict) -> None:
     ax.legend(fontsize=7, loc="lower right")
     ax.grid(alpha=0.3)
     fig.tight_layout()
-    fig.savefig(OUT / "cascade.pdf")
+    fig.savefig(OUT / "cascade.pdf", metadata={"CreationDate": None})
     plt.close(fig)
 
 
@@ -59,7 +57,7 @@ def selective_figure(a: dict) -> None:
     ax.legend(fontsize=7, loc="lower right")
     ax.grid(alpha=0.3)
     fig.tight_layout()
-    fig.savefig(OUT / "selective.pdf")
+    fig.savefig(OUT / "selective.pdf", metadata={"CreationDate": None})
     plt.close(fig)
 
 
@@ -77,7 +75,32 @@ def jpeg_figure(a: dict) -> None:
     ax.set_ylabel("Companion test accuracy (%)")
     ax.grid(alpha=0.3, which="both")
     fig.tight_layout()
-    fig.savefig(OUT / "jpeg.pdf")
+    fig.savefig(OUT / "jpeg.pdf", metadata={"CreationDate": None})
+    plt.close(fig)
+
+
+def gestures_figure(c: dict) -> None:
+    """Held-out nod/shake recall against the detector's sampling rate."""
+    fig, ax = plt.subplots(figsize=(2.3, 2.1))
+    styles = {("lores", "near"): ("C0", "-"), ("main", "near"): ("C1", "-"),
+              ("lores", "far"): ("C0", ":"), ("main", "far"): ("C1", ":")}
+    names = {"lores": "320×240", "main": "640×480"}
+    for (size, dist), (color, ls) in styles.items():
+        rows = sorted((r for r in c["rows"] if r["size"] == size and r["distance"] == dist
+                       and r["gesture_recall"] is not None), key=lambda r: r["rate"])
+        if rows:
+            ax.plot([r["rate"] for r in rows], [100 * r["gesture_recall"] for r in rows], ls=ls, color=color,
+                    marker="o", ms=2.5, label=f"{names[size]}, {dist}")
+    ax.set_xscale("log")
+    ax.set_xticks([4, 6, 10, 15, 30], labels=["4", "6", "10", "15", "30"])
+    ax.minorticks_off()
+    ax.set_xlabel("Detector rate in ENGAGED (Hz)")
+    ax.set_ylabel("Nods + shakes detected (%)")
+    ax.set_ylim(0, 100)
+    ax.grid(alpha=0.3)
+    ax.legend(loc="lower right")
+    fig.tight_layout()
+    fig.savefig(OUT / "gestures.pdf", metadata={"CreationDate": None})
     plt.close(fig)
 
 
@@ -87,6 +110,8 @@ def main() -> None:
     cascade_figure(a)
     selective_figure(a)
     jpeg_figure(a)
+    if (ARTIFACTS / "cues.json").exists():
+        gestures_figure(json.loads((ARTIFACTS / "cues.json").read_text()))
     print(f"wrote {sorted(p.name for p in OUT.glob('*.pdf'))} to {OUT}")
 
 

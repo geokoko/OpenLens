@@ -18,21 +18,21 @@
 
 \begin{document}
 
-\title{Seeing a Smile at the Edge:\\ An Energy-Aware Cascade for Assistive Facial-Expression Glasses}
+\title{Seeing a Smile at the Edge:\\ An Energy-Aware Cascade for Assistive Social-Cue Glasses}
 
 \author{\AuthorBlock}
 
 \maketitle
 
 \begin{abstract}
-People who have difficulty perceiving facial cues in conversation, because of low vision, autism, face blindness or a neurological condition, miss much of the non-verbal feedback that others take for granted. Smart glasses could deliver these cues discreetly, but today's AI glasses stream images to the cloud and run on batteries of less than \SI{1}{\watt\hour}. We ask where the computation of a facial-expression assistant should run, and answer it with measurements on a \$15 Raspberry Pi Zero 2\,W with a camera module. We compare five partitions, from streaming every frame to a companion device to running everything on the glasses, and propose a cascade: a scan/engage state machine wakes the pipeline only when a face is close enough, an INT8 network on the glasses classifies the expression, and only uncertain faces (\CascadeEscPct\% of them) are sent as a \CropBytes-byte crop to a larger model on the wearer's phone. The cascade reaches \CascadeAcc\% accuracy on FER2013 (companion alone: \TeacherDeployedAcc\%), sends \CascadeKBmin\,KB per minute of conversation instead of \StreamKBmin\,KB, and never sends a camera frame: only the uncertain faces leave the glasses, as small crops. Along the way we document two obstacles: a published blendshape result that does not reproduce, and an INT8 accuracy collapse of MobileNetV3 that we trace and fix.
+People who have difficulty perceiving facial cues in conversation, because of low vision, autism, face blindness or a neurological condition, miss much of the non-verbal feedback that others take for granted. Smart glasses could deliver these cues discreetly, but today's AI glasses stream images to the cloud and run on batteries of less than \SI{1}{\watt\hour}. We ask where the computation of a facial-expression assistant should run, and answer it with measurements on a \$15 Raspberry Pi Zero 2\,W with a camera module. We compare five partitions, from streaming every frame to a companion device to running everything on the glasses, and propose a cascade: a scan/engage state machine wakes the pipeline only when a face is close enough, an INT8 network on the glasses classifies the expression, and only uncertain faces (\CascadeEscPct\% of them) are sent as a \CropBytes-byte crop to a larger model on the wearer's phone. The cascade reaches \CascadeAcc\% accuracy on FER2013 (companion alone: \TeacherDeployedAcc\%), sends \CascadeKBmin\,KB per minute of conversation instead of \StreamKBmin\,KB, and never sends a camera frame: only the uncertain faces leave the glasses, as small crops. The same face detector also tells the wearer when someone approaches, faces them, nods or shakes their head, at no extra model cost; because nods are faster than the expression loop, we measure how the detector's rate and resolution trade gesture recall for energy. Along the way we document three obstacles: a published blendshape result that does not reproduce, an INT8 accuracy collapse of MobileNetV3 that we trace and fix, and head gestures too fast for the expression loop.
 \end{abstract}
 
 \section{Introduction and goals}
 
 Conversation is carried as much by faces as by words. People with low vision or blindness, autistic people who find expressions hard to read, and people with prosopagnosia or after some strokes all have difficulty perceiving or interpreting these cues. In every town, including ours, they meet the problem daily: in shops, at school, in the family. Wearable AI is becoming ordinary (Meta's Ray-Ban glasses now ship with a \SI{210}{\milli\ampere\hour} cell~\cite{meta2026battery}), yet assistive products that describe faces either rely on a cloud connection and cost about \$2,500~\cite{envision2023}, or do not describe expressions at all~\cite{orcam2023}.
 
-Our goal is a low-cost pair of glasses that tells its wearer, through a short sound or vibration, when the person in front of them is smiling, frowning or looks surprised, and whether the overall mood is positive, neutral or negative. Three requirements follow from the users and from the HiPEAC Vision's emphasis on trustworthy, energy-efficient edge computing~\cite{hipeacvision2026}:
+Our goal is a low-cost pair of glasses that tells its wearer, through a short sound or vibration, when the person in front of them is smiling, frowning or looks surprised, whether the overall mood is positive, neutral or negative, and whether that person is coming closer, facing the wearer, nodding or shaking their head. Three requirements follow from the users and from the HiPEAC Vision's emphasis on trustworthy, energy-efficient edge computing~\cite{hipeacvision2026}:
 \begin{itemize}
   \item \textbf{Energy:} a glasses-sized battery must last for hours, so every joule spent on sensing, computing and radio must be justified.
   \item \textbf{Privacy:} the person being looked at has not consented to being recorded; images should not leave the glasses.
@@ -41,9 +41,10 @@ Our goal is a low-cost pair of glasses that tells its wearer, through a short so
 These requirements conflict: a bigger model on a phone or server is more accurate, but reaching it costs radio energy and exposes the image. The central question of this work is therefore \emph{where the computation should run}. Our contributions are:
 (i) a measured design-space exploration of five compute partitions on a Raspberry Pi Zero 2\,W;
 (ii) a cascade with a scan/engage state machine and confidence-gated escalation, tuned on validation data and evaluated on held-out data;
-(iii) an energy model built from measured per-stage CPU time and published power figures, with a $\pm$50\% sensitivity analysis;
-(iv) a data-management design in which, in normal operation, no image leaves the device; and
-(v) an open-source implementation.
+(iii) head cues (approach, facing, nod, shake) derived from the face detector's output, with a measured trade-off between detector rate, resolution and gesture recall;
+(iv) an energy model built from measured per-stage CPU time and published power figures, with a $\pm$50\% sensitivity analysis;
+(v) a data-management design in which, in normal operation, no image leaves the device; and
+(vi) an open-source implementation.
 
 \section{System architecture}
 
@@ -85,7 +86,7 @@ The camera's image signal processor produces two streams at no CPU cost: a $640\
 \begin{tikzpicture}[font=\scriptsize, >={Latex[length=1.5mm]},
   st/.style={draw, ellipse, minimum width=15mm, minimum height=7mm, align=center}]
   \node[st] (scan) {SCAN\\1\,Hz, 160$\times$120};
-  \node[st, right=14mm of scan] (eng) {ENGAGED\\4\,Hz, 320$\times$240};
+  \node[st, right=14mm of scan] (eng) {ENGAGED\\classify 4\,Hz\\head cues \HeadRate\,Hz};
   \node[st, below=8mm of eng, xshift=8mm] (esc) {ESCALATE\\one crop};
   \draw[->] (scan) to[bend left=15] node[above]{face $\geq$ 40\,px} (eng);
   \draw[->] (eng) to[bend left=15] node[below, pos=0.6]{no face for 3\,s} (scan);
@@ -97,9 +98,9 @@ The camera's image signal processor produces two streams at no CPU cost: a $640\
 \label{fig:fsm}
 \end{figure}
 
-\Cref{fig:fsm} shows the state machine, the analogue of a sensor node's sleep and active modes. In \textbf{SCAN} nobody is close enough to talk to: the detector runs once per second on a $160\times120$ image and the camera frame rate is lowered. A face at least 40\,px wide in the main image (about 2\,m away with the camera's $62^\circ$ lens) moves the glasses to \textbf{ENGAGED}, where detection and classification run at 4\,Hz. When the on-glasses classifier is unsure (top-class probability below $\tau$), the crop is sent to the companion (\textbf{ESCALATE}). Class probabilities are summed into three moods (negative: angry, disgust, fear, sad; neutral; positive: happy, surprise), smoothed with an exponential moving average, and announced only when the mood changes and holds for two ticks, or suppressed entirely when the mood confidence is below a second threshold $\tau_{\text{cue}}$.
+\Cref{fig:fsm} shows the state machine, the analogue of a sensor node's sleep and active modes. In \textbf{SCAN} nobody is close enough to talk to: the detector runs once per second on a $160\times120$ image and the camera frame rate is lowered. A face at least 40\,px wide in the main image (about 2\,m away with the camera's $62^\circ$ lens) moves the glasses to \textbf{ENGAGED}, where classification runs at 4\,Hz and the detector at \HeadRate\,Hz to feed the head cues (\cref{sec:head}). When the on-glasses classifier is unsure (top-class probability below $\tau$), the crop is sent to the companion (\textbf{ESCALATE}). Class probabilities are summed into three moods (negative: angry, disgust, fear, sad; neutral; positive: happy, surprise), smoothed with an exponential moving average, and announced only when the mood changes and holds for two ticks, or suppressed entirely when the mood confidence is below a second threshold $\tau_{\text{cue}}$.
 
-\section{Models, data and two obstacles}
+\section{Models, data and three obstacles}
 
 \textbf{Data.} We use FER2013~\cite{goodfellow2013fer}: \num{35887} greyscale $48\times48$ faces in seven classes, with the standard split (\num{28709} training, \num{3589} PublicTest used as our \emph{validation} set for every choice in this paper, and \num{3589} PrivateTest used only for the final numbers). Human accuracy on FER2013 is about 65$\pm$5\%~\cite{goodfellow2013fer}. Its resolution matches our operating point: at 1\,m a face is about 80\,px wide in a $640\times480$ frame and at 2\,m about 40\,px.
 
@@ -170,6 +171,24 @@ On-device INT8 CNN & \LatCnn & \CpuCnn & 0 & 0 & \PowCnn & \DeployedAcc & nothin
 \label{fig:curves}
 \end{figure}
 
+\section{Beyond expressions: head cues for free}
+\label{sec:head}
+
+For a blind wearer, whether someone is coming closer, is facing them, or nods or shakes their head matters as much as their expression. All three can be read from what the glasses already compute. With each face box, YuNet~\cite{wu2023yunet} returns five points: eyes, nose tip and mouth corners. After removing roll, the nose tip's horizontal offset from the eye midpoint, in inter-ocular distances, is a yaw proxy, and its height between the eye line and the mouth line is a pitch proxy. \emph{Facing} is $|\text{yaw}|<0.15$ (about $25^\circ$) held for \SI{0.5}{\second}, with hysteresis. \emph{Approaching} and \emph{moving away} come from the slope of the logarithm of face width over one second. A \emph{nod} or \emph{shake} is at least two alternating pitch or yaw movements above a threshold within \SI{1.5}{\second}. All windows are in seconds, so the detectors run unchanged at any rate. The tracker costs \PiHeadCuesMs\,ms per update on the Pi; the real cost is how often the detector runs.
+
+\textbf{Obstacle 3: nods are faster than the expression loop.} A nod is a down-up movement lasting about half a second, so the 4\,Hz ENGAGED loop samples it only two or three times. The detector's point jitter is also comparable to the movement: at \SI{1}{\metre} the eyes are 16\,px apart in the $320\times240$ image, so one pixel of jitter equals the pitch signal of a $10^\circ$ nod. Two knobs help, each at a price: running the detector more often than the classifier, and running it on the $640\times480$ main image (\PiDetectMainMs\,ms instead of \PiDetectLoresMs\,ms on the Pi).
+
+\textbf{Evaluation.} We recorded \CueSessions{} sessions (\CueMinutes{} minutes) of the author following shuffled on-screen prompts with a 30\,fps webcam: nod, shake, look at the camera, talk while looking at it, turn away, step back and return. The prompt times are the labels. For each detector input and rate, thresholds are tuned on the other sessions (leave one session out) for the highest recall with at most \CueMaxFalse{} false gesture cue per minute, then scored on the held-out session. At 4\,Hz the detector finds \CueRecallLoresFour\% of the \CuePrompted{} prompted nods and shakes; at 10\,Hz it finds \CueRecallLoresTen\% on the low-resolution image and \CueRecallMainTen\% on the main image (\cref{fig:gestures}).
+
+\textbf{Chosen setting.} We take the cheapest setting on the Pi whose recall is within 5 points of the best: the detector at \HeadRate\,Hz on the \HeadInput{} image, with the classifier still at 4\,Hz. It finds \HeadNod\% of nods and \HeadShake\% of shakes with \HeadFalse{} false gesture cues per minute, tracks facing correctly \HeadFacing\% of the time and detects \HeadApproach\% of approaches and departures, for \HeadPow\,mW of extra marginal power (\cref{sec:energy}).
+
+\begin{figure}[t]
+\centering
+\IfFileExists{figures/gestures.pdf}{\includegraphics[width=0.62\columnwidth]{figures/gestures.pdf}}{\fbox{\parbox{0.6\columnwidth}{\centering figure needs ml.eval\_cues}}}
+\caption{Held-out nod and shake recall against the detector's rate in ENGAGED, on the low-resolution and main images (dotted: about \SI{1.5}{\metre} away). Thresholds are tuned on the other sessions with at most \CueMaxFalse{} false cue per minute.}
+\label{fig:gestures}
+\end{figure}
+
 \section{Energy model and battery life}
 \label{sec:energy}
 
@@ -184,6 +203,7 @@ Without a power meter we combine measured \emph{activity} with published \emph{p
 \textbf{Volumes and rates.} The camera produces \SI{460}{\kilo\byte} of YUV per frame; streaming JPEG frames at 4\,Hz would move \KBStream\,KB per minute. In the cascade, data volume is proportional to uncertainty, not to time: \KBCascade\,KB per minute of conversation and nothing in SCAN.
 \textbf{Locations and formats.} \emph{Glasses:} frames live only in two camera buffers in RAM and are overwritten within a second; the crop is a 2,304-byte array; blendshapes are 52 bytes. \emph{Link:} escalations are a 5-byte header plus a greyscale JPEG crop; the reply is two bytes (class, confidence). \emph{Companion:} decodes, classifies and discards; nothing is written to storage. \emph{Cloud:} none.
 \textbf{Retention.} Zero for images. The only persistent record is optional: a local log of the mood cues with timestamps, kept on the wearer's device for the wearer.
+\textbf{Head-cue recordings.} The \CueMinutes{} minutes of evaluation video show only the author, stay on the workstation and are not published; the glasses store none.
 \textbf{Training data.} FER2013 (\num{35887} images) is used offline on a workstation; models are deployed as files of \DeployedKB\,KB (student) and \TeacherMB\,MB (teacher).
 \textbf{Bystanders.} The person being looked at is the data subject. The design never identifies anyone, stores no images and lights an LED whenever the camera is active.
 
@@ -202,7 +222,7 @@ Envision Glasses~\cite{envision2023} & yes & cloud & \$2,500 \\
 OrCam MyEye~\cite{orcam2023} & no (faces only) & on device & \pounds2,700+ \\
 Superpower Glass~\cite{voss2019superpower} & yes (autism) & phone & research \\
 Ray-Ban Meta & no dedicated feature & cloud & -- \\
-\textbf{This work} & \textbf{yes, cues} & \textbf{glasses + phone} & \textbf{$\approx$\$60} \\
+\textbf{This work} & \textbf{yes, + nod, facing} & \textbf{glasses + phone} & \textbf{$\approx$\$60} \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -213,11 +233,11 @@ Ray-Ban Meta & no dedicated feature & cloud & -- \\
 
 The EU AI Act prohibits emotion recognition in workplaces and education, except for medical or safety reasons, and requires deployers to inform the people exposed~\cite{euaiact2024}. Its Recital 18 excludes ``the mere detection of readily apparent expressions \ldots\ such as a frown or a smile'' unless used to infer emotions. We therefore report \emph{expressions and moods} rather than inner emotions, which also answers the scientific critique of inferring emotions from faces~\cite{barrett2019emotional}, and treat the device as assistive technology; we do not claim legal certainty.
 
-\textbf{Limitations.} FER2013 is posed, web-scraped and mostly frontal; a glasses camera sees motion, profile views and backlight, and we could not quantify this domain gap. Demographic bias is not measurable with FER2013. Energy figures are modelled from published measurements, not metered, which is why we only claim results that survive the sensitivity analysis. No user study has been done; the next step is a co-design session with a local association of blind and visually impaired people and with autistic self-advocates, who must decide which cues are useful at all.
+\textbf{Limitations.} FER2013 is posed, web-scraped and mostly frontal; a glasses camera sees motion, profile views and backlight, and we could not quantify this domain gap. Demographic bias is not measurable with FER2013. Energy figures are modelled from published measurements, not metered, which is why we only claim results that survive the sensitivity analysis. The head-cue sessions show one person, the author, in front of a static webcam; the wearer's own head motion, several faces and other people's ways of nodding are not covered. No user study has been done; the next step is a co-design session with a local association of blind and visually impaired people and with autistic self-advocates, who must decide which cues are useful at all.
 
 \section{Conclusion and future work}
 
-Asking where a wearable assistant should compute turns a vague ``AI glasses'' idea into measurable engineering. On a \$15 board, a scan/engage state machine, an INT8 MobileNetV2 and confidence-gated escalation deliver companion-level accuracy while sending a small fraction of crops and no frames. Next steps are temporal models over short face tracks, a microcontroller-class platform with a neural accelerator, haptic cue design with users, and an open-hardware frame.
+Asking where a wearable assistant should compute turns a vague ``AI glasses'' idea into measurable engineering. On a \$15 board, a scan/engage state machine, an INT8 MobileNetV2 and confidence-gated escalation deliver companion-level accuracy while sending a small fraction of crops and no frames, and the detector's five face points add approach, facing, nod and shake cues without another model. Next steps are temporal models over short face tracks, a microcontroller-class platform with a neural accelerator, haptic cue design with users, and an open-hardware frame.
 
 \section*{Acknowledgment}
 \AcknowledgmentText
