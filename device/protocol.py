@@ -12,6 +12,7 @@ import struct
 MSG_FRAME = 1  # colour JPEG of the whole frame (stream baseline)
 MSG_CROP = 2   # 48x48 grey JPEG face crop
 MSG_BLEND = 3  # 52 uint8 blendshape scores
+MSG_EVENT = 4  # a cue the glasses gave (UTF-8, e.g. "nod", "positive"): context for the phone-side assistant
 HEADER = struct.Struct("!BI")
 
 

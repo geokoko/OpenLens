@@ -48,7 +48,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from device.cues import CueTracker  # noqa: E402
-from device.protocol import MSG_CROP, MSG_FRAME, recv_reply, send_msg  # noqa: E402
+from device.protocol import MSG_CROP, MSG_EVENT, MSG_FRAME, recv_reply, send_msg  # noqa: E402
 
 ASSETS = ROOT / "assets"
 DEPLOY = ROOT / "artifacts" / "deploy"
@@ -278,7 +278,9 @@ def main() -> None:
     pose_rate = args.rate if args.pose_rate is None else args.pose_rate
     if pose_rate and pose_rate < args.rate:
         ap.error("--pose-rate must be 0 or at least --rate")
-    needs_companion = args.mode in ("stream", "crop") or (args.mode == "cascade" and args.companion)
+    # With --companion, every mode also forwards its cues as context for the
+    # phone-side assistant (a few bytes per cue).
+    needs_companion = args.mode in ("stream", "crop") or args.companion is not None
     if args.mode in ("stream", "crop") and not args.companion:
         ap.error(f"--mode {args.mode} needs --companion")
     sock = None
@@ -298,7 +300,11 @@ def main() -> None:
 
     def cue_out(cue: dict) -> None:
         m.cues.append(cue)
-        print(f"[{cue['t']:7.2f}s] cue: " + " ".join(str(v) for k, v in cue.items() if k != "t"), flush=True)
+        text = " ".join(str(v) for k, v in cue.items() if k not in ("t", "expressions"))
+        print(f"[{cue['t']:7.2f}s] cue: {text} {cue.get('expressions', '')}", flush=True)
+        if sock is not None:
+            m.timed("event", send, MSG_EVENT, text.encode()[:64])
+            m.counts["events_sent"] += 1
 
     def send(kind: int, payload: bytes) -> tuple[int, float]:
         m.payload_bytes += len(payload) + 5

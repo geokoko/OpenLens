@@ -3,9 +3,11 @@
   MSG_FRAME  colour JPEG frame -> YuNet face detection + teacher CNN
   MSG_CROP   48x48 grey JPEG   -> teacher CNN (ResNet-18, flip TTA)
   MSG_BLEND  52 uint8 scores   -> blendshape boosted trees
+  MSG_EVENT  a cue's text      -> kept in memory (last 20) as context for the assistant
 
-Replies 2 bytes: class index and confidence*255 (255 class = no face).
-Nothing is stored: payloads are decoded, classified and dropped.
+Replies 2 bytes: class index and confidence*255 (255 class = no face; 0, 0
+acknowledges an event). Nothing is stored: payloads are decoded, classified
+and dropped; events live only in memory.
 
   python -m server.companion --port 7000
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import time
+from collections import deque
 from pathlib import Path
 
 import cv2
@@ -24,10 +27,12 @@ import onnxruntime as ort
 from threadpoolctl import threadpool_limits
 
 from device.glasses import GREY_MEAN, GREY_STD, Detector, face_crop, softmax
-from device.protocol import HEADER, MSG_BLEND, MSG_CROP, MSG_FRAME
+from device.protocol import HEADER, MSG_BLEND, MSG_CROP, MSG_EVENT, MSG_FRAME
 
 DEPLOY = Path(__file__).resolve().parent.parent / "artifacts" / "deploy"
 NO_FACE = bytes([255, 0])
+ACK = bytes([0, 0])
+MAX_EVENT_BYTES = 64
 
 
 class Models:
@@ -36,6 +41,15 @@ class Models:
         self.teacher = ort.InferenceSession(str(DEPLOY / "teacher_fp32.onnx"), providers=providers)
         self.blend = joblib.load(DEPLOY / "blend.joblib")
         self.detector = Detector(threads=4)
+        self.events: deque[tuple[float, str]] = deque(maxlen=20)  # (time.time(), cue)
+
+    def recent_cues(self, seconds: float = 10.0) -> list[str]:
+        """Cues the glasses gave in the last `seconds`, oldest first, without repeats."""
+        now, out = time.time(), []
+        for t, cue in list(self.events):
+            if now - t <= seconds and cue not in out:
+                out.append(cue)
+        return out
 
     def teacher_probs(self, crop48: np.ndarray) -> np.ndarray:
         x = cv2.resize(crop48, (112, 112), interpolation=cv2.INTER_LINEAR).astype(np.float32)
@@ -55,6 +69,11 @@ class Models:
             if found is None:
                 return NO_FACE
             probs = self.teacher_probs(face_crop(grey, found[0]))
+        elif kind == MSG_EVENT:
+            if len(payload) > MAX_EVENT_BYTES:
+                raise ValueError(f"event of {len(payload)} bytes")
+            self.events.append((time.time(), payload.decode("utf-8", errors="replace")))
+            return ACK
         elif kind == MSG_BLEND:
             with threadpool_limits(1):
                 probs = self.blend.predict_proba(np.frombuffer(payload, np.uint8)[None])[0]
@@ -79,7 +98,7 @@ async def serve(models: Models, reader: asyncio.StreamReader, writer: asyncio.St
     finally:
         writer.close()
         dt = time.perf_counter() - t0
-        print(f"{peer}: {n} messages, {nbytes} bytes in {dt:.1f}s ({nbytes / max(dt, 1e-9) / 1024:.1f} KiB/s)")
+        print(f"{peer}: {n} messages, {nbytes} bytes in {dt:.1f}s ({nbytes / max(dt, 1e-9) / 1024:.1f} KiB/s)", flush=True)
 
 
 def main() -> None:
