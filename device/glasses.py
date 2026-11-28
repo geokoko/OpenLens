@@ -64,10 +64,18 @@ SCAN_SIZE = (160, 120)
 
 # --------------------------------------------------------------------- camera
 class Camera:
-    """Returns (main_yuv420, lores_grey). Pi Camera via picamera2, else OpenCV."""
+    """Returns (main_yuv420, lores_grey). Pi Camera via picamera2, else OpenCV.
+
+    A video file is replayed in real time: each read returns the frame that
+    matches the wall-clock time since the first read, skipping frames without
+    decoding them. Replaying one recording gives every configuration the same
+    input; decoding and colour conversion then cost CPU that the camera's ISP
+    would otherwise do, and that cost is reported separately ("replay").
+    """
 
     def __init__(self, source: str):
         self.picam = None
+        self.replay = False
         if source == "picamera2":
             from picamera2 import Picamera2
 
@@ -83,6 +91,10 @@ class Camera:
             self.cap = cv2.VideoCapture(int(source) if source.isdigit() else source)
             if not self.cap.isOpened():
                 raise RuntimeError(f"cannot open video source {source!r}")
+            self.replay = not source.isdigit()
+            self.fps = self.cap.get(cv2.CAP_PROP_FPS) or 30.0
+            self.t0: float | None = None
+            self.pos = -1  # index of the last grabbed frame
 
     def set_rate(self, fps: float) -> None:
         if self.picam is not None:
@@ -92,7 +104,17 @@ class Camera:
         if self.picam is not None:
             main, lores = self.picam.capture_arrays(["main", "lores"])[0]
             return main, lores[: LORES_SIZE[1], : LORES_SIZE[0]]
-        ok, bgr = self.cap.read()
+        if self.replay:
+            now = time.perf_counter()
+            self.t0 = now if self.t0 is None else self.t0
+            target = max(int((now - self.t0) * self.fps), self.pos + 1)
+            while self.pos < target:  # grab() demuxes only; retrieve() decodes the one frame used
+                if not self.cap.grab():
+                    raise EOFError("video source ended")
+                self.pos += 1
+            ok, bgr = self.cap.retrieve()
+        else:
+            ok, bgr = self.cap.read()
         if not ok:
             raise EOFError("video source ended")
         bgr = cv2.resize(bgr, MAIN_SIZE)
@@ -328,7 +350,7 @@ def main() -> None:
             if prev_state is not None:
                 m.dwell[prev_state] += tick - prev_tick
             prev_state, prev_tick = state, tick
-            main_yuv, lores = m.timed("capture", cam.read)
+            main_yuv, lores = m.timed("replay" if cam.replay else "capture", cam.read)
             main_grey = main_yuv[: MAIN_SIZE[1]]
             probs = None
 

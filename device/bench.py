@@ -127,7 +127,10 @@ def main() -> None:
         except Exception as e:  # MediaPipe may not install or fit on the device
             report["blend_error"] = repr(e)
         # Capture is timed above at 5 fps on the Pi; with --image it costs nothing.
+        # Without a camera (--image) capture is not measured and counts as free:
+        # the camera's ISP writes frames to memory without the CPU.
         stages["capture"] = report.get("capture_5fps", dict(n=0, mean_ms=0.0, p50_ms=0.0, p95_ms=0.0, cpu_ms=0.0))
+        report["capture_measured"] = "capture_5fps" in report
         report[f"threads_{threads}"] = stages
         # Free this round's models before the next (the Pi has 512 MB).
         det = blend = None  # noqa: F841
