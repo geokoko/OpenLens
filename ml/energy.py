@@ -3,6 +3,8 @@
 Inputs
   artifacts/bench_pi.json   per-stage CPU time on the Pi Zero 2 W (device/bench.py)
   artifacts/analysis.json   escalation share at the chosen tau (ml/analyze.py)
+  artifacts/cues.json (optional)  head-cue accuracy per detector input and rate
+                            (ml/eval_cues.py); adds a "cascade + head cues" row
   runs/*.json (optional)    full on-device runs (device/glasses.py), used to
                             check the per-stage model against measured CPU time
 
@@ -55,6 +57,7 @@ class Config:
     msgs_per_engaged_tick: float | str  # a number, or "escalated" (share from the analysis)
     radio: bool
     always_engaged: bool = False  # the streaming baseline has no state machine
+    extra: tuple[tuple[str, float], ...] = ()  # (stage, Hz) run in ENGAGED besides the classifier ticks
 
 
 def configs(student: str) -> list[Config]:
@@ -84,6 +87,7 @@ def power(cfg: Config, bench: dict, sizes: dict, escalated: float, k: dict) -> d
     e_msg = k["P_WIFI_ACTIVE"] * (wire * 8 / k["RATE"] + k["T_TAIL"]) if wire else 0.0
 
     p_engaged = ENGAGED_HZ * (cpu_s(cfg.engaged) * k["P_CORE"] + msgs * e_msg)
+    p_engaged += sum(hz * cpu_s((stage,)) for stage, hz in cfg.extra) * k["P_CORE"]
     p_scan = 0.0 if cfg.always_engaged else SCAN_HZ * cpu_s(cfg.scan) * k["P_CORE"]
     share = {"SCAN": 0.0, "ENGAGED": 1.0} if cfg.always_engaged else SCENARIO
     marginal = share["SCAN"] * p_scan + share["ENGAGED"] * p_engaged
@@ -92,6 +96,33 @@ def power(cfg: Config, bench: dict, sizes: dict, escalated: float, k: dict) -> d
     return dict(config=cfg.name, radio_mw=1000 * radio, engaged_mw=1000 * p_engaged, scan_mw=1000 * p_scan, marginal_mw=1000 * marginal,
                 total_w=base + marginal, bytes_per_engaged_min=60 * ENGAGED_HZ * msgs * wire,
                 hours={b: wh / (base + marginal) for b, wh in BATTERY_WH.items()})
+
+
+HEAD_RECALL_SLACK = 0.05  # accept this much less gesture recall for a cheaper detector setting
+DETECT_STAGE = {"lores": "detect_engaged_320x240", "main": "detect_full_640x480"}
+
+
+def head_choice(cues: dict, stages: dict) -> dict | None:
+    """Cheapest (input, rate) whose held-out near-distance gesture recall is within
+    HEAD_RECALL_SLACK of the best, among settings within the false-cue limit."""
+    rows = [r for r in cues["rows"] if r["distance"] == "near" and r["gesture_recall"] is not None
+            and r["false_per_min"] is not None and r["false_per_min"] <= cues["max_false_per_min"]]
+    if not rows:
+        return None
+    best = max(r["gesture_recall"] for r in rows)
+    ok = [r for r in rows if r["gesture_recall"] >= best - HEAD_RECALL_SLACK]
+    pick = min(ok, key=lambda r: r["rate"] * stages[DETECT_STAGE[r["size"]]]["cpu_ms"])
+    return dict(pick, best_recall=best)
+
+
+def head_config(student: str, choice: dict) -> Config:
+    """The cascade with the detector at the chosen pose rate and input in ENGAGED."""
+    detect, rate = DETECT_STAGE[choice["size"]], float(choice["rate"])
+    engaged = ("capture", detect, "crop", f"cnn_{student}", "jpeg_crop_q90", "head_cues")
+    extra = max(0.0, rate - ENGAGED_HZ)  # detector-only ticks between classifications
+    return Config(f"cascade + head cues ({choice['size']}, {rate:g} Hz)", ("capture", "detect_scan_160x120"),
+                  engaged, "crop_jpeg_q90", "escalated", True,
+                  extra=(("capture", extra), (detect, extra), ("head_cues", extra)))
 
 
 def ranking(rows: list[dict]) -> list[str]:
@@ -106,6 +137,11 @@ def main() -> None:
     sizes = bench["sizes_bytes"]
     base_k = {n: v for n, (v, _, _) in CONSTANTS.items()}
     cfgs = configs(student)
+    head = None
+    if (ARTIFACTS / "cues.json").exists():
+        head = head_choice(json.loads((ARTIFACTS / "cues.json").read_text()), bench["threads_1"])
+        if head is not None:
+            cfgs.append(head_config(student, head))
 
     rows = [power(c, bench, sizes, escalated, base_k) for c in cfgs]
     base_rank = ranking(rows)
@@ -137,7 +173,7 @@ def main() -> None:
     (ARTIFACTS / "energy.json").write_text(json.dumps(dict(
         constants={n: dict(value=v, unit=u, source=s) for n, (v, u, s) in CONSTANTS.items()},
         scenario=SCENARIO, rates_hz=dict(scan=SCAN_HZ, engaged=ENGAGED_HZ), student=student,
-        escalated=escalated, rows=rows, sensitivity=sens, runs=checks), indent=1))
+        escalated=escalated, rows=rows, sensitivity=sens, runs=checks, head=head), indent=1))
 
 
 if __name__ == "__main__":
