@@ -1,0 +1,11 @@
+# Raspberry Pi Zero 2 W, 64-bit Raspberry Pi OS (aarch64), Python >= 3.11.
+# picamera2 comes from apt (python3-picamera2); create the venv with
+# --system-site-packages so it is visible.
+# MediaPipe depends on the contrib build; installing headless too would clash.
+opencv-contrib-python==5.1.0.95
+mediapipe==1.2.3
+onnxruntime==1.32.0
+# Must match the workstation version that wrote artifacts/deploy/blend.joblib.
+scikit-learn==1.9.1
+joblib==1.6.0
+threadpoolctl==3.8.0
