@@ -1,10 +1,17 @@
 # Seeing a Smile at the Edge
 
-Assistive smart glasses that tell their wearer, through a short sound or
-vibration, what the face in front of them is doing: smiling, frowning,
-surprised, and whether the overall mood is positive, neutral or negative.
-Built for people who have difficulty perceiving facial cues in conversation
-(low vision, autism, face blindness, some neurological conditions).
+Private AI glasses. The glasses are a low-power sensor and cue device; the
+wearer's phone is a private hub running open-weights models with no internet
+access, so no audio or video leaves the wearer's devices.
+
+The first application is assistive: the glasses tell their wearer, through a
+short sound or vibration, what the face in front of them is doing (smiling,
+frowning, surprised; positive, neutral or negative mood; approaching, facing
+them, nodding or shaking their head), for people who have difficulty
+perceiving facial cues in conversation (low vision, autism, face blindness,
+some neurological conditions). On the phone side, a local assistant captions
+speech, translates, suggests replies using the glasses' cues, and describes
+the scene on request.
 
 The engineering question is **where the computation should run**. The
 glasses are a Raspberry Pi Zero 2 W with a Pi Camera Module; the companion is
@@ -35,7 +42,8 @@ See `paper/` for the HiPEAC Student Challenge 2027 report.
 |---|---|
 | `ml/` | Workstation: dataset loading, training, INT8 export, analysis, energy model, figures, paper numbers |
 | `device/` | Glasses runtime (`glasses.py`), per-stage benchmark (`bench.py`), wire protocol, Pi setup |
-| `server/companion.py` | Companion server: answers frames, crops or blendshapes |
+| `server/companion.py` | Companion server: answers frames, crops or blendshapes; keeps the glasses' cue events |
+| `assistant/` | Phone-side assistant: Whisper captions, llama.cpp-served Gemma 3 (suggestions, translation, scene), benchmark, live demo |
 | `assets/` | YuNet face detector (OpenCV Zoo) and MediaPipe Face Landmarker models |
 | `paper/` | IEEE-style report (`main.tex`); `numbers.tex` is generated |
 | `datasets/FER2013/` | FER2013 as PNG folders (not committed; see its README) |
@@ -92,11 +100,30 @@ Full runs, with the companion started on the workstation
 .venv/bin/python -m device.glasses --mode cascade --companion <workstation-ip>:7000 --seconds 120 --out runs/cascade.json
 ```
 
-Modes: `stream` (baseline), `crop`, `cnn`, `blend`, `cascade`. Then, on the
+Modes: `stream` (baseline), `crop`, `cnn`, `blend`, `cascade`. With
+`--companion`, every mode also forwards its cues (a few bytes each) as
+context for the phone-side assistant. Then, on the
 workstation, with `bench_pi.json` copied to `artifacts/`:
 
 ```sh
 .venv/bin/python -m ml.energy runs/*.json   # power, battery life, ±50% sensitivity
 .venv/bin/python -m ml.paper_numbers        # paper/numbers.tex
 cd paper && latexmk -pdf main.tex
+```
+
+## Phone-side assistant
+
+Runs on the companion with open weights and no network. Models (downloaded
+once, hash-checked, kept in `artifacts/models/`): Whisper-small (CTranslate2
+INT8) and Gemma 3 1B / 4B (GGUF, Q4_K_M, from `ggml-org`), served by
+llama.cpp v1.0.0 built CPU-only (`LLAMA_CPP_BIN` points at its `build/bin`;
+configure with `-DLLAMA_USE_PREBUILT_UI=OFF` so the build downloads nothing).
+
+```sh
+# latency and memory per task on 4 CPU threads, with networking switched off
+unshare -rn sh -c 'ip link set lo up && .venv/bin/python -m assistant.bench --image frame.jpg'
+
+# live demo: companion + captions from the microphone; Enter = reply suggestions, t = translate
+.venv/bin/python -m assistant.live --port 7000
+.venv/bin/python -m device.glasses --mode cascade --tau 0.42 --companion <host>:7000
 ```
