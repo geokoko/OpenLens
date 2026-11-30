@@ -33,7 +33,65 @@ class Reply:
         return (self.output_tokens - 1) / span if self.output_tokens > 1 and span > 0 else 0.0
 
 
-class Server:
+class Client:
+    """Talks to a llama-server on a loopback port (ours, or a phone's forwarded with adb)."""
+
+    def __init__(self, port: int):
+        self.port = port
+
+    def wait_ready(self, timeout: float = 180) -> None:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=2) as r:
+                    if r.status == 200:
+                        return
+            except OSError:
+                pass
+            time.sleep(0.5)
+        raise TimeoutError(f"llama-server on port {self.port} not ready after {timeout:.0f} s")
+
+    def __enter__(self) -> Client:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+    def stop(self) -> None:
+        pass
+
+    def chat(self, system: str, user: str, image_jpeg: bytes | None = None, max_tokens: int = 96,
+             temperature: float = 0.2) -> Reply:
+        content: object = user
+        if image_jpeg is not None:
+            url = "data:image/jpeg;base64," + base64.b64encode(image_jpeg).decode()
+            content = [{"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": user}]
+        body = json.dumps(dict(
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": content}],
+            max_tokens=max_tokens, temperature=temperature, stream=True, cache_prompt=False,
+            stream_options={"include_usage": True})).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+        t0 = time.perf_counter()
+        first, parts, usage = None, [], {}
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            for raw in resp:
+                line = raw.decode().strip()
+                if not line.startswith("data: ") or line == "data: [DONE]":
+                    continue
+                event = json.loads(line[6:])
+                usage = event.get("usage") or usage
+                for choice in event.get("choices", []):
+                    piece = (choice.get("delta") or {}).get("content")
+                    if piece:
+                        first = first if first is not None else time.perf_counter() - t0
+                        parts.append(piece)
+        total = time.perf_counter() - t0
+        return Reply("".join(parts).strip(), first if first is not None else total, total,
+                     int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", len(parts))))
+
+
+class Server(Client):
     """llama-server bound to loopback only; stopped on exit."""
 
     def __init__(self, model: Path, threads: int = 4, port: int = 8091, mmproj: Path | None = None,
@@ -77,39 +135,3 @@ class Server:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         self.log.close()
-
-    def __enter__(self) -> Server:
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self.stop()
-
-    def chat(self, system: str, user: str, image_jpeg: bytes | None = None, max_tokens: int = 96,
-             temperature: float = 0.2) -> Reply:
-        content: object = user
-        if image_jpeg is not None:
-            url = "data:image/jpeg;base64," + base64.b64encode(image_jpeg).decode()
-            content = [{"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": user}]
-        body = json.dumps(dict(
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": content}],
-            max_tokens=max_tokens, temperature=temperature, stream=True, cache_prompt=False,
-            stream_options={"include_usage": True})).encode()
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/v1/chat/completions", data=body,
-                                     headers={"Content-Type": "application/json"})
-        t0 = time.perf_counter()
-        first, parts, usage = None, [], {}
-        with urllib.request.urlopen(req, timeout=600) as resp:
-            for raw in resp:
-                line = raw.decode().strip()
-                if not line.startswith("data: ") or line == "data: [DONE]":
-                    continue
-                event = json.loads(line[6:])
-                usage = event.get("usage") or usage
-                for choice in event.get("choices", []):
-                    piece = (choice.get("delta") or {}).get("content")
-                    if piece:
-                        first = first if first is not None else time.perf_counter() - t0
-                        parts.append(piece)
-        total = time.perf_counter() - t0
-        return Reply("".join(parts).strip(), first if first is not None else total, total,
-                     int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", len(parts))))

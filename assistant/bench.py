@@ -32,6 +32,7 @@ LLMS = {  # name: (GGUF, vision projector or None)
     "gemma-3-1b": (MODELS / "llm/gemma-3-1b/gemma-3-1b-it-Q4_K_M.gguf", None),
     "gemma-3-4b": (MODELS / "llm/gemma-3-4b/gemma-3-4b-it-Q4_K_M.gguf",
                    MODELS / "llm/gemma-3-4b-mmproj/mmproj-model-f16.gguf"),
+    "qwen2.5-1.5b": (MODELS / "llm/qwen2.5-1.5b/qwen2.5-1.5b-instruct-q4_k_m.gguf", None),  # Apache-2.0
 }
 WHISPER = MODELS / "asr/whisper-small"
 SPEECH = {  # language: (espeak voice, sentence the conversation partner says)

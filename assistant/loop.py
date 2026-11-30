@@ -87,6 +87,7 @@ def main() -> None:
     ap.add_argument("--help-models", nargs="*", default=["gemma-3-4b", "gemma-3-1b"], choices=sorted(LLMS))
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--compare", type=int, default=6, help="utterances to repeat without cues")
+    ap.add_argument("--phone", action="store_true", help="run the language model on the Android phone (assistant.phone)")
     ap.add_argument("--glasses", default="same machine (loopback)", help="where the glasses program runs (for the report)")
     ap.add_argument("--out", type=Path, default=ARTIFACTS / "loop.json")
     args = ap.parse_args()
@@ -110,7 +111,14 @@ def main() -> None:
     models.handle = counted
     start_companion(models, args.host, args.port)
     asr = Recognizer(WHISPER, args.threads)
-    llm = Server(LLMS[args.model][0], args.threads)
+    if args.phone:
+        from assistant.phone import PhoneLLM, info as phone_info
+        phone = phone_info()
+        open_llm = lambda name: PhoneLLM(name, args.threads)  # noqa: E731
+    else:
+        phone = None
+        open_llm = lambda name: Server(LLMS[name][0], args.threads)  # noqa: E731
+    llm = open_llm(args.model)
     asr.transcribe(audio[: 2 * SAMPLE_RATE], "en")  # warm-up
     tasks.suggest_replies(llm, "Hello.", [])
     print("ready: start the glasses on the same clip", flush=True)
@@ -119,29 +127,42 @@ def main() -> None:
     t0 = received["first"] - FIRST_MESSAGE_S  # wall time at which the clip started
 
     pending: queue.Queue = queue.Queue()
+    captioned: queue.Queue = queue.Queue()
     rows: list[dict] = []
 
-    def phone() -> None:
+    def caption() -> None:  # speech recognition: every utterance, in order
         while True:
             item = pending.get()
             if item is None:
+                captioned.put(None)
                 return
             utterance, heard_at, clip_end = item
             heard = asr.transcribe(utterance, "en")
             row = dict(clip_end_s=clip_end, audio_s=heard.audio_s, text=heard.text, asr_s=heard.wall_s,
-                       caption_delay_s=time.time() - heard_at, cues=models.recent_cues(CUE_WINDOW_S))
+                       caption_delay_s=time.time() - heard_at, cues=models.recent_cues(CUE_WINDOW_S), heard_at=heard_at)
             rows.append(row)
             print(f"[{clip_end:6.1f}s] caption +{row['caption_delay_s']:.1f}s: {heard.text}", flush=True)
-            if not heard.text or not pending.empty():  # keep up: suggest only for the newest utterance
+            captioned.put(row)
+
+    def suggest() -> None:  # language model: only the newest caption, older ones are skipped to keep up
+        while True:
+            row = captioned.get()
+            while row is not None and not captioned.empty():
+                row["suggest_skipped"] = True
+                row = captioned.get()
+            if row is None:
+                return
+            if not row["text"]:
                 row["suggest_skipped"] = True
                 continue
-            reply = tasks.suggest_replies(llm, heard.text, row["cues"])
-            row.update(suggest=reply.text, suggest_s=reply.total_s, suggest_delay_s=time.time() - heard_at)
+            reply = tasks.suggest_replies(llm, row["text"], row["cues"])
+            row.update(suggest=reply.text, suggest_s=reply.total_s, suggest_delay_s=time.time() - row["heard_at"])
             print(f"          cues {row['cues'] or 'none'} -> +{row['suggest_delay_s']:.1f}s: "
                   + reply.text.replace("\n", " | "), flush=True)
 
-    worker = threading.Thread(target=phone)
-    worker.start()
+    workers = [threading.Thread(target=caption), threading.Thread(target=suggest)]
+    for w in workers:
+        w.start()
     cutter = PauseCutter()
     block = int(SAMPLE_RATE * BLOCK_S)
     for i in range(len(audio) // block):
@@ -153,7 +174,8 @@ def main() -> None:
         if utterance is not None:
             pending.put((utterance, time.time(), end))
     pending.put(None)
-    worker.join()
+    for w in workers:
+        w.join()
     live_events = dict(received)
 
     # Offline, on the same transcript.
@@ -163,7 +185,7 @@ def main() -> None:
     llm.stop()
     unprompted = {}
     for name in args.help_models:
-        with Server(LLMS[name][0], args.threads) as m:
+        with open_llm(name) as m:
             tasks.offer_help(m, "Hello.", [])  # warm-up
             replies = [tasks.offer_help(m, r["text"], r["cues"]) for r in spoken]
         offered = [x for x in replies if not x.text.strip().upper().startswith("NONE")]
@@ -176,6 +198,7 @@ def main() -> None:
     report = dict(
         clip=args.wav.stem, clip_s=clip_s, cpu=cpu_name(), threads=args.threads, model=args.model,
         network_reachable=network_reachable(), glasses_on=args.glasses,
+        llm_on="phone" if args.phone else "this computer", phone=phone,
         cutter=dict(pause_s=PAUSE_S, min_s=MIN_S, max_s=MAX_S), cue_window_s=CUE_WINDOW_S,
         received=dict(events=live_events["events"], event_bytes=live_events["event_bytes"],
                       crops=live_events["crops"], crop_bytes=live_events["crop_bytes"]),
