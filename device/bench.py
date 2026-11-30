@@ -15,6 +15,7 @@ import gc
 import json
 import platform
 import resource
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -54,6 +55,21 @@ def bench(fn, *args, n: int, warmup: int = 3) -> dict:
                 cpu_ms=float(np.mean(cpu) * 1000))
 
 
+def blend_error() -> str | None:
+    """Why the blendshape route cannot run here, or None.
+
+    MediaPipe's wheel aborts the whole process on a CPU without the AES
+    instructions (such as the Pi Zero 2 W's), so it is tried in a child.
+    """
+    code = "from device.glasses import BlendClassifier; BlendClassifier(1)"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    if r.returncode == 0:
+        return None
+    lines = [x for x in r.stderr.splitlines() if x.strip()]
+    fatal = next((x for x in lines if "FATAL" in x), lines[-1] if lines else "")
+    return f"exit {r.returncode}: {fatal.strip()}"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", help="use this image instead of the Pi Camera")
@@ -81,6 +97,11 @@ def main() -> None:
         main_yuv, lores = cam.read()
         cam.close()
         cv2.imwrite("bench_frame.jpg", cv2.cvtColor(main_yuv, cv2.COLOR_YUV2BGR_I420))
+
+    error = blend_error()
+    if error:
+        report["blend_error"] = error
+        print("blendshape route skipped:", error, flush=True)
 
     main_grey = main_yuv[: MAIN_SIZE[1]]
     bgr = cv2.cvtColor(main_yuv, cv2.COLOR_YUV2BGR_I420)
@@ -117,15 +138,13 @@ def main() -> None:
             clf = CnnClassifier(threads, model)
             stages[f"cnn_{model.stem}"] = bench(clf, crop, n=args.n)
             del clf
-        try:
+        if not error:
             blend = BlendClassifier(threads)
             feats = blend.features(crop)
             stages["blendshapes"] = bench(blend.features, crop, n=args.n)
             if feats is not None:
                 stages["trees"] = bench(blend.classify, feats, n=args.n)
             report["blend_face_found"] = feats is not None
-        except Exception as e:  # MediaPipe may not install or fit on the device
-            report["blend_error"] = repr(e)
         # Capture is timed above at 5 fps on the Pi; with --image it costs nothing.
         # Without a camera (--image) capture is not measured and counts as free:
         # the camera's ISP writes frames to memory without the CPU.
