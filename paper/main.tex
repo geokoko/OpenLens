@@ -54,7 +54,7 @@ We divide OpenLens into three parts (\cref{fig:design}). In our design, the \emp
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}[font=\scriptsize, lab/.style={align=left, inner sep=1pt}, lead/.style={black!70, thin}]
-  \node[anchor=south west, inner sep=0] (img) at (0,0) {\includegraphics[width=0.46\columnwidth]{figures/openlens_iso.png}};
+  \node[anchor=south west, inner sep=0] (img) at (0,0) {\includegraphics[width=0.58\columnwidth]{figures/openlens_iso.png}};
   \begin{scope}[x={(img.south east)}, y={(img.north west)}]
     \node[lab, anchor=west] (lbat) at (0.0,0.92) {battery};
     \draw[lead] (lbat.south) -- (0.16,0.71);
@@ -108,8 +108,8 @@ The camera's signal processor can deliver a $640\times480$ image and a $320\time
   \node[blk, right=of det] (crop) {48$\times$48\\crop};
   \node[blk, right=of crop] (cnn) {INT8\\CNN};
   \node[blk, right=of cnn] (cue) {Cue\\logic};
-  \node[blk, below=5mm of cnn] (tx) {JPEG\\q90};
-  \node[blk, below=7mm of tx] (teach) {ResNet-18\\teacher};
+  \node[blk, below=3.5mm of cnn] (tx) {JPEG\\q90};
+  \node[blk, below=5mm of tx] (teach) {ResNet-18\\teacher};
   \draw[arr] (cam) -- (det);
   \draw[arr] (det) -- (crop);
   \draw[arr] (crop) -- (cnn);
@@ -132,7 +132,7 @@ The camera's signal processor can deliver a $640\times480$ image and a $320\time
   st/.style={draw, ellipse, minimum width=15mm, minimum height=7mm, align=center}]
   \node[st] (scan) {SCAN\\1\,Hz, 160$\times$120};
   \node[st, right=14mm of scan] (eng) {ENGAGED\\detect, classify,\\head cues 4\,Hz};
-  \node[st, below=8mm of eng, xshift=8mm] (esc) {ESCALATE\\one crop};
+  \node[st, below=5mm of eng, xshift=8mm] (esc) {ESCALATE\\one crop};
   \draw[->] (scan) to[bend left=15] node[above]{face $\geq$ 40\,px} (eng);
   \draw[->] (eng) to[bend left=15] node[below, pos=0.6]{no face for 3\,s} (scan);
   \draw[->] (eng) to[bend right=25] node[left]{$\max p<\tau$} (esc);
@@ -179,7 +179,7 @@ ResNet-18 teacher (companion) & \TeacherAccPM & \TeacherFone & \TeacherMood \\
 
 \section{Where to compute: measured trade-offs}
 
-We implemented all five partitions in one runtime and measured the four that run on the Pi Zero 2\,W. The camera module was not available for the measurements, so each of the four replays the same openly licensed video~\cite{wikitongues2026clips} of a person talking to the camera, in real time: all see identical input, and the camera's own capture, which its ISP writes to memory without the CPU, is counted as free. We measured each stage (one thread, \PiN{} repetitions; \cref{tab:ladder}). Of the \LatCnn\,ms per face, YuNet takes \PiDetectLoresMs\,ms (\PiDetectSharePct\%) and classification takes \PiCnnMs\,ms. Classification and radio use vary across partitions but account for less time. Detection is therefore the first thing to optimise. Accuracy and escalation rates come from FER2013 on the desktop; latency, CPU time and payload sizes come from the Pi.
+We implemented all five partitions in one runtime and measured the four that run on the Pi Zero 2\,W. The camera module was not available for the measurements, so each of the four replays the same openly licensed video~\cite{wikitongues2026clips} of a person talking to the camera, in real time: all see identical input, and the camera's own capture, which its ISP writes to memory without the CPU, is counted as free. We measured each stage (one thread, \PiN{} repetitions; \cref{tab:ladder}). Of the \LatCnn\,ms per face, YuNet takes \PiDetectLoresMs\,ms (\PiDetectSharePct\%) and classification takes \PiCnnMs\,ms. Detection is therefore the first thing to optimise. Accuracy and escalation rates come from FER2013 on the desktop; latency, CPU time and payload sizes come from the Pi.
 
 \begin{table*}[t]
 \centering
@@ -213,8 +213,8 @@ On-device INT8 CNN & \LatCnn & \CpuCnn & 0 & 0 & \PowCnn & \DeployedAcc & nothin
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=0.45\columnwidth]{figures/pareto.pdf}\hfill
-\includegraphics[width=0.45\columnwidth]{figures/selective.pdf}
+\includegraphics[width=0.495\columnwidth]{figures/pareto.pdf}\hfill
+\includegraphics[width=0.495\columnwidth]{figures/selective.pdf}
 \caption{(a) Accuracy against modelled marginal power for the partitions, and for the cascade over all thresholds (accuracy with uncompressed crops). (b) Accuracy of the cues given against the share of faces that produce a cue.}
 \label{fig:curves}
 \end{figure}
@@ -232,7 +232,7 @@ The assistant also needs to know whether someone is coming closer, is facing the
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=0.5\columnwidth]{figures/cue_cost.pdf}
+\includegraphics[width=0.66\columnwidth]{figures/cue_cost.pdf}
 \caption{Reference gesture cues kept (of \RateRef) against the detector's CPU time on the Pi per second of video. This is agreement with our own full-rate reference, not accuracy.}
 \label{fig:rates}
 \end{figure}
@@ -257,7 +257,7 @@ The display shows what the assistant writes: answers, captions and translations,
 
 Our chosen 0.96-inch $128\times64$ monochrome OLED costs \$\DispOledPrice{} and typically draws \DispOledMw\,mW half-lit~\cite{oled2009datasheet}. Conversation-only use averages \DispOledAvgMw\,mW, raising cascade marginal power from \PowCascade\,mW to \PowCascadeDisp\,mW and cutting that battery estimate by \DispOledMinLost{} minutes. Sony's 0.39-inch colour ECX334 micro-OLED panel draws \DispMicroLowMw--\DispMicroMw\,mW~\cite{sony2018ecx334}, comparable to engaged on-glasses computing (\PowCnnEngaged\,mW), and costs \$\DispMicroPrice{} excluding driver and optics. During conversation, our choice of text display can affect power draw as much as where we run the computation.
 
-\textbf{Task by task.} We first ran each task on the desktop, restricted to \AsstThreads{} CPU threads and no GPU, \AsstOffline{} (\cref{tab:assistant}): Whisper-small~\cite{radford2023whisper} for speech and Gemma~3~\cite{gemma2025gemma3} with 1 and 4 billion parameters, 4-bit quantised, in llama.cpp~\cite{llamacpp}. Captions take about a quarter of the audio's duration, and suggestions and translations arrive within one to four seconds. On a Galaxy A54 phone (Exynos 1380, four threads, llama.cpp's Android build) the same suggestions took \PhoneOneSuggest\,s with Gemma~3 1B and \PhoneQwenSuggest\,s with Qwen~2.5 1.5B~\cite{qwen25}, about \PhoneRatio{} times the desktop; the 4B model and speech recognition were not run on the phone. Scene description is different: the first word takes about \LlmFourDescribeFirst\,s, mostly to encode the image, so it would need a GPU or NPU. \emph{Obstacle 4: the prompt can make the model see things.} Our first scene prompt asked for ``people, where they are, and what they are doing''; for a frame with a single face on a grey background the model replied that people were standing in a street. Asking it to describe only what is clearly visible fixed the scene, but it still added glasses the person did not wear. Prompts must never presuppose content.
+\textbf{Task by task.} We first ran each task on the desktop, restricted to \AsstThreads{} CPU threads and no GPU, \AsstOffline{} (\cref{tab:assistant}): Whisper-small~\cite{radford2023whisper} for speech and Gemma~3~\cite{gemma2025gemma3} with 1 and 4 billion parameters, 4-bit quantised, in llama.cpp~\cite{llamacpp}. Captions take about a quarter of the audio's duration, and suggestions and translations arrive within one to four seconds. On a Galaxy A54 phone (Exynos 1380, four threads, llama.cpp's Android build) the same suggestions took \PhoneOneSuggest\,s with Gemma~3 1B and \PhoneQwenSuggest\,s with Qwen~2.5 1.5B~\cite{qwen25}, about \PhoneRatio{} times the desktop; the 4B model and speech recognition were not run on the phone. Scene description is different: the first word takes about \LlmFourDescribeFirst\,s, mostly to encode the image, so it would need a GPU or NPU. \emph{Obstacle 4: the prompt can make the model see things.} Asked for ``people, where they are, and what they are doing'', the model described people standing in a street for a frame with a single face on a grey background. Asking only for what is clearly visible fixed the scene, but it still added glasses the person did not wear. Prompts must never presuppose content.
 
 \textbf{Full loop on a recorded conversation.} One \LoopClipS-second English clip~\cite{wikitongues2026clips} played the partner. The Pi replayed its video as the glasses' camera and sent its cues and uncertain crops over home WiFi; the desktop heard its sound track and recognised the speech, cut at pauses into \LoopUtterances{} utterances. We ran the loop twice. With the language model on the phone (Qwen~2.5 1.5B), captions arrived a median \LoopPhoneCaptionMedian\,s after each utterance, and three reply suggestions, using the cues of the previous 10\,s, a median \LoopPhoneSuggestMedian\,s after \LoopPhoneSuggestN{} of them; the rest were skipped to keep up. With Gemma~3 4B on the desktop, suggestions took a median \LoopSuggestMedian\,s for \LoopSuggestN{} utterances, and captions, queued behind the language model, \LoopCaptionMedian\,s. The display text came to \LoopTextBytesMin\,bytes per minute (logged, not sent back). The loop runs; its content was poor. In the desktop run Whisper-small wrote the clip's topic, apparently ``edit-a-thons'', as ``edited thoughts'' and ``editor songs'', and the replies took those words at face value. The FER2013-trained classifier held the mood of this speaker, who is simply talking, at ``negative'' for \LoopNegPct\% of the clip; repeated without cues, one reply changed from ``I don't need help'' to ``I'd like to learn''. Wrong context is worse than none: the stay-silent threshold, off here, should gate it.
 
