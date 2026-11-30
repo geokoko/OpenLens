@@ -8,6 +8,7 @@
 \usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc}
 \usepackage{url}
 \usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={OpenLens: Energy-Aware, Private AI Glasses for Social Cues and Conversation}, pdfauthor={Georgios Kokoromytis}}
 \usepackage{cleveref}
 \sisetup{detect-all, group-minimum-digits=4}
 
@@ -18,40 +19,82 @@
 
 \begin{document}
 
-\title{Seeing a Smile at the Edge:\\ Energy-Aware, Private AI Glasses\\ for Social Cues and Conversation}
+\title{OpenLens: Energy-Aware, Private AI Glasses\\for Social Cues and Conversation}
 
 \author{\AuthorBlock}
 
 \maketitle
 
 \begin{abstract}
-People who have difficulty perceiving facial cues in conversation, because of low vision, autism, face blindness or a neurological condition, miss much of the non-verbal feedback that others take for granted. Smart glasses could deliver these cues discreetly, but today's AI glasses stream images to the cloud and run on batteries of less than \SI{1}{\watt\hour}. We ask where the computation of a facial-expression assistant should run, and answer it with measurements on a \$15 Raspberry Pi Zero 2\,W. We compare five partitions, from streaming every frame to a companion device to running everything on the glasses, and propose a cascade: a scan/engage state machine wakes the pipeline only when a face is close enough, an INT8 network on the glasses classifies the expression, and only uncertain faces (\CascadeEscPct\% of them) are sent as a \CropBytes-byte crop to a larger model on the wearer's phone. The cascade reaches \CascadeAcc\% accuracy on FER2013 (companion alone: \TeacherDeployedAcc\%), sends \CascadeKBmin\,KB per minute of conversation instead of \StreamKBmin\,KB, and never sends a camera frame: only the uncertain faces leave the glasses, as small crops. The same face detector also tells the wearer when someone approaches, faces them, nods or shakes their head, at no extra model cost; because nods are faster than the expression loop, we measure how the detector's rate and resolution trade gesture recall for energy. Along the way we document four obstacles: a published blendshape result that does not reproduce, an INT8 accuracy collapse of MobileNetV3 that we trace and fix, head gestures too fast for the expression loop, and a prompt that made the vision model see things that were not there. Finally, the same split makes the glasses a general private AI device: with networking switched off, open-weights models on the phone side caption speech, translate, suggest replies informed by the glasses' cues, and describe a scene on request.
+We propose OpenLens, open-source glasses for private AI assistance on inexpensive, low-power hardware. The glasses would sense their surroundings and give cues through an earphone or text display. Larger models would run on the wearer's phone. We start with facial cues for people who find expressions hard to read, including people with low vision, autism or face blindness, while designing for wider use. A glasses-sized battery stores less than \SI{1}{\watt\hour}, so we compared five ways to divide computation and tested four on a \$15 Raspberry Pi Zero 2\,W. On FER2013 the local INT8 network achieves \DeployedAcc\% accuracy. Sending only uncertain faces (\CascadeEscPct\%) as \CropBytes-byte crops to the larger model raises accuracy to \CascadeAcc\%, compared with \TeacherDeployedAcc\% for the phone-side model alone. In board tests, streaming every frame sent \RunRatio{} times as much data as the cascade. During conversation we estimate that streaming needs \PowRatioEngaged{} times the cascade's marginal power. Escalation yields no measurable gain for the three mood cues. Face detection takes \PiDetectSharePct\% of board time per face. The setting that preserves most reference head gestures is too slow for the board. For the whole device, our model predicts about half an hour on a glasses-sized battery. On a desktop CPU the assistant produced captions, translations and reply suggestions with networking off. We have yet to build or test the camera, microphone, earphone, display, battery and frame.
 \end{abstract}
 
 \section{Introduction and goals}
 
-Conversation is carried as much by faces as by words. People with low vision or blindness, autistic people who find expressions hard to read, and people with prosopagnosia or after some strokes all have difficulty perceiving or interpreting these cues. In every town, including ours, they meet the problem daily: in shops, at school, in the family. Wearable AI is becoming ordinary (Meta's Ray-Ban glasses now ship with a \SI{210}{\milli\ampere\hour} cell~\cite{meta2026battery}), yet assistive products that describe faces either rely on a cloud connection and cost about \$2,500~\cite{envision2023}, or do not describe expressions at all~\cite{orcam2023}.
+Conversation is carried as much by faces as by words. People with low vision or blindness, autistic people who find expressions hard to read, and people with prosopagnosia or after some strokes all have difficulty perceiving or interpreting these cues. In every town, including ours, they meet the problem daily: in shops, at school, in the family. Wearable AI is becoming ordinary: Meta's Ray-Ban glasses now ship with a \SI{210}{\milli\ampere\hour} cell~\cite{meta2026battery}.
 
-Our goal is a low-cost pair of glasses that tells its wearer, through a short sound or vibration, when the person in front of them is smiling, frowning or looks surprised, whether the overall mood is positive, neutral or negative, and whether that person is coming closer, facing the wearer, nodding or shaking their head. Three requirements follow from the users and from the HiPEAC Vision's emphasis on trustworthy, energy-efficient edge computing~\cite{hipeacvision2026}:
+We aim to bring AI assistance, and eventually AI agents, into daily life on inexpensive, low-power hardware while protecting the privacy of wearers and bystanders. We propose open-source glasses made from off-the-shelf parts. A short sound or a line of text in a small see-through display would tell the wearer when someone smiles, frowns or looks surprised. Cues would also indicate a positive, neutral or negative mood and whether the person is approaching, facing the wearer, nodding or shaking their head. With the phone still in the wearer's pocket, the glasses could caption and translate speech and suggest replies during conversation. We design first for people with communication difficulties, though anyone who needs the cues could use them. These users' needs and the HiPEAC Vision's emphasis on trustworthy, energy-efficient edge computing~\cite{hipeacvision2026} give us three requirements.
 \begin{itemize}
   \item \textbf{Energy:} a glasses-sized battery must last for hours, so every joule spent on sensing, computing and radio must be justified.
-  \item \textbf{Privacy:} the person being looked at has not consented to being recorded; images should not leave the glasses.
+  \item \textbf{Privacy:} the person being looked at has not consented to being recorded; as little image data as possible should leave the glasses.
   \item \textbf{Usefulness:} a wrong cue is worse than none, so the device must know when to stay silent, and must answer within a fraction of a second.
 \end{itemize}
-These requirements conflict: a bigger model on a phone or server is more accurate, but reaching it costs radio energy and exposes the image. The central question of this work is therefore \emph{where the computation should run}. Our contributions are:
-(i) a measured design-space exploration of five compute partitions on a Raspberry Pi Zero 2\,W;
-(ii) a cascade with a scan/engage state machine and confidence-gated escalation, tuned on validation data and evaluated on held-out data;
-(iii) head cues (approach, facing, nod, shake) derived from the face detector's output, with a measured trade-off between detector rate, resolution and gesture recall;
-(iv) an energy model built from measured per-stage CPU time and published power figures, with a $\pm$50\% sensitivity analysis;
-(v) a data-management design in which, in normal operation, no image leaves the device;
-(vi) a measured feasibility study of a phone-side, open-weights assistant (captions, translation, reply suggestions using the glasses' cues, scene description) that runs with no network at all; and
-(vii) an open-source implementation.
+These requirements conflict: a bigger model on a phone or server is more accurate, but reaching it costs radio energy and exposes the image. The central question of this work is therefore \emph{where the computation should run}. We make six contributions.
+(i) We compare five compute partitions, measure four on a Raspberry Pi Zero 2\,W and tune the cascade on validation data before testing it on held-out data.
+(ii) We derive head cues from the face detector and compare them across detection rates and resolutions on real video.
+(iii) We model energy from measured CPU time and published power figures, varying the constants by $\pm$50\%.
+(iv) Our data-management design limits image transfers to small crops of uncertain faces.
+(v) We test the phone-side assistant with networking off.
+(vi) We provide the open-source implementation under GPL-3.0 at \url{https://github.com/geokoko/emotion_glasses_pipeline} (branch \texttt{feat/split-computing}) and the full glasses design (\cref{fig:design,tab:status}).
 
 \section{System architecture}
 
-\Cref{fig:arch} shows the system. The \emph{glasses} are a Raspberry Pi Zero 2\,W (four Cortex-A53 cores at \SI{1}{\giga\hertz}, \SI{512}{\mega\byte} RAM, 2.4\,GHz WiFi) with a Raspberry Pi Camera Module, an earpiece or vibration motor for the cues, and a visible LED that shows when the camera is active. The \emph{companion} is the wearer's phone; in our experiments a laptop plays that role over the same WiFi link.
+We divide OpenLens into three parts (\cref{fig:design}). In our design, the \emph{glasses} carry a camera, a Raspberry Pi Zero 2\,W (four Cortex-A53 cores at \SI{1}{\giga\hertz}, \SI{512}{\mega\byte} RAM, 2.4\,GHz WiFi), a USB microphone on the board and a battery in the opposite temple. An earphone and a small see-through text display over one eye provide cues. An LED lights whenever the camera is active. The wearer's \emph{phone} would run the larger models. The \emph{link} sends cues and uncertain face crops to the phone and returns labels and short text (\cref{fig:arch}). \Cref{tab:status} summarises our progress. We tested the board with recorded video, logged its cues and used a desktop as the phone.
 
-The camera's image signal processor produces two streams at no CPU cost: a $640\times480$ main image and a $320\times240$ low-resolution copy, both in YUV420. Because the luma plane \emph{is} the greyscale image, no colour conversion is ever done on the glasses.
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, lab/.style={align=left, inner sep=1pt}, lead/.style={black!70, thin}]
+  \node[anchor=south west, inner sep=0] (img) at (0,0) {\includegraphics[width=0.64\columnwidth]{figures/openlens_iso.png}};
+  \begin{scope}[x={(img.south east)}, y={(img.north west)}]
+    \node[lab, anchor=west] (lbat) at (0.0,0.92) {battery};
+    \draw[lead] (lbat.south) -- (0.16,0.71);
+    \node[lab, anchor=west] (lmic) at (0.0,0.17) {microphone};
+    \draw[lead] (lmic.north) -- (0.10,0.44);
+    \node[lab, anchor=west] (ldis) at (0.13,0.03) {text display};
+    \draw[lead] (ldis.east) -- (0.42,0.03) -- (0.478,0.235);
+    \node[lab, anchor=west] (lcam) at (0.62,0.03) {camera, LED};
+    \draw[lead] (lcam.west) -- (0.555,0.03) -- (0.535,0.175);
+    \node[lab, anchor=west] (lbrd) at (0.80,0.20) {board\\(Pi Zero 2\,W)};
+    \draw[lead] (lbrd.west) -- (0.755,0.26);
+    \node[lab, anchor=west] (lear) at (0.86,0.36) {earphone};
+    \draw[lead] (lear.north) -- (0.857,0.42);
+  \end{scope}
+\end{tikzpicture}
+\caption{Labelled three-quarter OpenSCAD rendering of our proposed 3D-printed frame. Only the Pi board and OLED panel outlines use actual dimensions. The board and battery occupy opposite temples for balance. We built and tested only the board (\cref{tab:status}). The phone link appears in \cref{fig:arch}.}
+\label{fig:design}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Proposed hardware and implementation status.}
+\label{tab:status}
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lll@{}}
+\toprule
+Function & Device & Status \\
+\midrule
+Expression and mood classification & glasses & measured on Pi \\
+Reclassifying uncertain faces & phone & measured on desktop proxy \\
+Approaching, facing, nodding, shaking & glasses & implemented, unvalidated \\
+Captioning, translation, suggested replies & phone & desktop CPU test \\
+Scene description & phone & desktop CPU test \\
+Camera, microphone, display, earphone, battery, frame & glasses & design only \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+The camera's signal processor can deliver a $640\times480$ image and a $320\times240$ copy in YUV420 at no CPU cost; the luma plane is the greyscale image the models use.
 
 \begin{figure}[t]
 \centering
@@ -64,8 +107,8 @@ The camera's image signal processor produces two streams at no CPU cost: a $640\
   \node[blk, right=of det] (crop) {48$\times$48\\crop};
   \node[blk, right=of crop] (cnn) {INT8\\CNN};
   \node[blk, right=of cnn] (cue) {Cue\\logic};
-  \node[blk, below=7mm of cnn] (tx) {JPEG\\q90};
-  \node[blk, below=10mm of tx] (teach) {ResNet-18\\teacher};
+  \node[blk, below=5mm of cnn] (tx) {JPEG\\q90};
+  \node[blk, below=7mm of tx] (teach) {ResNet-18\\teacher};
   \draw[arr] (cam) -- (det);
   \draw[arr] (det) -- (crop);
   \draw[arr] (crop) -- (cnn);
@@ -87,7 +130,7 @@ The camera's image signal processor produces two streams at no CPU cost: a $640\
 \begin{tikzpicture}[font=\scriptsize, >={Latex[length=1.5mm]},
   st/.style={draw, ellipse, minimum width=15mm, minimum height=7mm, align=center}]
   \node[st] (scan) {SCAN\\1\,Hz, 160$\times$120};
-  \node[st, right=14mm of scan] (eng) {ENGAGED\\classify 4\,Hz\\head cues \HeadRate\,Hz};
+  \node[st, right=14mm of scan] (eng) {ENGAGED\\detect, classify,\\head cues 4\,Hz};
   \node[st, below=8mm of eng, xshift=8mm] (esc) {ESCALATE\\one crop};
   \draw[->] (scan) to[bend left=15] node[above]{face $\geq$ 40\,px} (eng);
   \draw[->] (eng) to[bend left=15] node[below, pos=0.6]{no face for 3\,s} (scan);
@@ -95,23 +138,24 @@ The camera's image signal processor produces two streams at no CPU cost: a $640\
   \draw[->] (esc) to[bend right=25] node[right]{reply} (eng);
   \draw[->] (scan) edge[loop left] node[left]{no face} (scan);
 \end{tikzpicture}
-\caption{State machine. In SCAN the camera runs at 2\,fps and the detector sees a $160\times120$ image once per second; the classifier never runs. A cue is emitted only when the smoothed mood changes and stays changed for two ticks.}
+\caption{State machine. In SCAN the detector sees a $160\times120$ image once per second and the classifier never runs.}
 \label{fig:fsm}
 \end{figure}
 
-\Cref{fig:fsm} shows the state machine, the analogue of a sensor node's sleep and active modes. In \textbf{SCAN} nobody is close enough to talk to: the detector runs once per second on a $160\times120$ image and the camera frame rate is lowered. A face at least 40\,px wide in the main image (about 2\,m away with the camera's $62^\circ$ lens) moves the glasses to \textbf{ENGAGED}, where classification runs at 4\,Hz and the detector at \HeadRate\,Hz to feed the head cues (\cref{sec:head}). When the on-glasses classifier is unsure (top-class probability below $\tau$), the crop is sent to the companion (\textbf{ESCALATE}). Class probabilities are summed into three moods (negative: angry, disgust, fear, sad; neutral; positive: happy, surprise), smoothed with an exponential moving average, and announced only when the mood changes and holds for two ticks, or suppressed entirely when the mood confidence is below a second threshold $\tau_{\text{cue}}$.
+\Cref{fig:fsm} shows the state machine, the analogue of a sensor node's sleep and active modes. In \textbf{SCAN} nobody is close enough to talk to: the detector runs once per second on a $160\times120$ image and the camera frame rate is lowered. A face at least 40\,px wide in the main image (about 2\,m away, calculated for the camera's $62^\circ$ lens) moves the glasses to \textbf{ENGAGED}, where detection, classification and the head cues (\cref{sec:head}) run at 4\,Hz. When the on-glasses classifier is unsure (top-class probability below $\tau$), the crop is sent to the companion (\textbf{ESCALATE}). Class probabilities are summed into three moods (negative: angry, disgust, fear, sad; neutral; positive: happy, surprise), smoothed with an exponential moving average, and announced only when the mood changes and holds for two ticks, or suppressed entirely when the mood confidence is below a second threshold $\tau_{\text{cue}}$.
 
-\section{Models, data and three obstacles}
+\section{Models, data and two obstacles}
 
-\textbf{Data.} We use FER2013~\cite{goodfellow2013fer}: \num{35887} greyscale $48\times48$ faces in seven classes, with the standard split (\num{28709} training, \num{3589} PublicTest used as our \emph{validation} set for every choice in this paper, and \num{3589} PrivateTest used only for the final numbers). Human accuracy on FER2013 is about 65$\pm$5\%~\cite{goodfellow2013fer}. Its resolution matches our operating point: at 1\,m a face is about 80\,px wide in a $640\times480$ frame and at 2\,m about 40\,px.
+\textbf{Data.} We use FER2013~\cite{goodfellow2013fer}: \num{35887} greyscale $48\times48$ faces in seven classes, with the standard split (\num{28709} training, \num{3589} PublicTest used as our \emph{validation} set for every choice in this paper, and \num{3589} PrivateTest used only for the final numbers). Human accuracy on FER2013 is about 65$\pm$5\%~\cite{goodfellow2013fer}; the best single network we know of reaches 73.3\%~\cite{khaireddin2021vgg}.
 
-\textbf{Models.} The on-glasses \emph{students} are ImageNet-pretrained MobileNetV3-Small~\cite{howard2019mobilenetv3} (\StudentVthreeMMACs\,M multiply-accumulates) and MobileNetV2~\cite{sandler2018mobilenetv2} (\StudentVtwoMMACs\,M) at $64\times64$, with the first convolution folded to one channel. The companion \emph{teacher} is ResNet-18~\cite{he2016resnet} at $112\times112$ (\TeacherMMACs\,M) with horizontal-flip test-time augmentation. All are trained with GPU-side affine, photometric and erasing augmentation, label smoothing and a cosine schedule, three seeds each. The third route uses MediaPipe's face landmarker, which outputs 52 ARKit-style blendshape scores~\cite{grishchenko2023blendshapes}, quantised to one byte each, followed by gradient-boosted trees. \Cref{tab:acc} summarises accuracy.
+\textbf{Models.} The on-glasses \emph{students} are ImageNet-pretrained MobileNetV3-Small~\cite{howard2019mobilenetv3} (\StudentVthreeMMACs\,M multiply-accumulates) and MobileNetV2~\cite{sandler2018mobilenetv2} (\StudentVtwoMMACs\,M) at $64\times64$, with the first convolution folded to one channel. The companion \emph{teacher} is ResNet-18~\cite{he2016resnet} at $112\times112$ (\TeacherMMACs\,M) with horizontal-flip test-time augmentation. All are trained with augmentation, label smoothing and a cosine schedule, three seeds each. The third route uses MediaPipe's face landmarker, which outputs 52 ARKit-style blendshape scores~\cite{grishchenko2023blendshapes}, quantised to one byte each, followed by gradient-boosted trees. \Cref{tab:acc} summarises accuracy.
 
 \begin{table}[t]
 \centering
 \caption{Test accuracy on FER2013 PrivateTest (mean$\pm$std over three seeds where given). Mood = 3-class grouping used for the cues.}
 \label{tab:acc}
-\setlength{\tabcolsep}{3pt}
+\footnotesize\setlength{\tabcolsep}{2pt}
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{@{}lccc@{}}
 \toprule
 Model (where it runs) & 7-class acc. & macro-F1 & mood acc. \\
@@ -123,24 +167,22 @@ Blendshapes + trees (glasses)$^\dagger$ & \BlendAccCovered & \BlendFoneCovered &
 ResNet-18 teacher (companion) & \TeacherAccPM & \TeacherFone & \TeacherMood \\
 \midrule
 \textbf{Cascade} at $\tau^\ast=\TauStar$ & \textbf{\CascadeAcc} & \CascadeFone & \CascadeMood \\
-\midrule
-Human~\cite{goodfellow2013fer} / mini-Xception~\cite{arriaga2017minixception} / VGG~\cite{khaireddin2021vgg} & 65 / 66 / 73.3 & -- & -- \\
 \bottomrule
-\end{tabular}\\[2pt]
+\end{tabular}}\\[2pt]
 {\footnotesize $^\dagger$on the \BlendCoveragePct\% of test faces in which MediaPipe finds a face.}
 \end{table}
 
-\textbf{Obstacle 1: a blendshape result that does not reproduce.} A 2025 study reports 71\% accuracy on FER2013 from MediaPipe blendshapes~\cite{attrah2025blendfer}. With the same features, our best classifier, chosen among logistic regression, MLPs of 25\,k to 1.1\,M parameters and boosted trees, reaches \BlendAccCovered\% on the faces MediaPipe can find (\BlendCoveragePct\% of the test set, \BlendEffectiveAcc\% if missed faces count as errors). The study removed images without a detected face from both training and testing (its test confusion matrix holds \num{1646} of \num{3589} images), which explains much of the gap. The route is also expensive: on the Pi the landmarker takes \PiBlendshapesMs\,ms and the trees \PiTreesMs\,ms per face, against \PiCnnMs\,ms for the INT8 CNN. Blendshapes therefore lose on both accuracy and cost as a classifier; we keep them only for optional, interpretable cues (``smiling'', ``brows raised'') that need no emotion inference at all.
+\textbf{Obstacle 1: the blendshape route.} Blendshapes represent each face with 52 scores in place of pixels. A 2025 study reported 72\% accuracy on a \emph{three}-class FER2013 task (happy, sad, other)~\cite{attrah2025blendfer}. For seven classes we compared logistic regression, MLPs with 25\,k to 1.1\,M parameters and boosted trees. The best achieved \BlendAccCovered\% where MediaPipe found a face (\BlendCoveragePct\% of test faces), or \BlendEffectiveAcc\% counting misses as errors. The INT8 CNN achieved \DeployedAcc\%. The official 64-bit ARM package for MediaPipe 1.2.3 aborts at start-up because the Pi Zero 2\,W lacks the required AES instructions. We retain blendshapes only for the accuracy comparison in the tables.
 
-\textbf{Obstacle 2: INT8 collapse.} Post-training quantisation of MobileNetV3-Small with min/max calibration dropped validation accuracy from \VthreeFPVal\% to \VthreeMinmaxVal\%. Hard-swish and squeeze-excitation produce activation outliers that destroy a per-tensor 8-bit scale. Percentile calibration recovers \VthreePercentileVal\%, and keeping the first convolution and the classifier in floating point \VthreeKeepVal\%: still a \VthreeIntLoss-point loss. MobileNetV2, whose ReLU6 activations are bounded, quantises from \VtwoFPVal\% to \VtwoIntVal\% with the same tooling, so it is the deployed student despite its higher compute (\cref{tab:ladder}).
+\textbf{Obstacle 2: INT8 collapse.} Post-training quantisation of MobileNetV3-Small with min/max calibration dropped validation accuracy from \VthreeFPVal\% to \VthreeMinmaxVal\%. We suspect hard-swish and squeeze-excitation outliers stretch the per-tensor 8-bit scale. Clipping by percentile recovers \VthreePercentileVal\%. Keeping the first convolution and classifier in floating point gives \VthreeKeepVal\%, still a \VthreeIntLoss-point loss. MobileNetV2, whose ReLU6 activations are bounded, quantises from \VtwoFPVal\% to \VtwoIntVal\% with the same tooling, so it is the deployed student despite its higher compute (\cref{tab:ladder}).
 
 \section{Where to compute: measured trade-offs}
 
-We implemented all five partitions in one runtime and measured each stage on the Pi Zero 2\,W. The camera module was not available for the measurements, so every configuration replays the same recorded video in real time: all five see identical input, and the camera's own capture, which its ISP writes to memory without the CPU, is counted as free. We measured each stage (one thread, \PiN{} repetitions; \cref{tab:ladder}). Accuracy and escalation shares come from FER2013; latency, CPU time and payload sizes from the Pi.
+We implemented all five partitions in one runtime and measured the four that run on the Pi Zero 2\,W. The camera module was not available for the measurements, so each of the four replays the same openly licensed video of a person talking to the camera, in real time: all see identical input, and the camera's own capture, which its ISP writes to memory without the CPU, is counted as free. We measured each stage (one thread, \PiN{} repetitions; \cref{tab:ladder}). Of the \LatCnn\,ms per face, YuNet takes \PiDetectLoresMs\,ms (\PiDetectSharePct\%) and classification takes \PiCnnMs\,ms. Classification and radio use vary across partitions but account for less time. We would optimise detection first by tracking between detections, reducing the input size for nearby faces or using an accelerator. We measured accuracy and escalation rates on FER2013 and latency, CPU time and payload sizes on the Pi.
 
 \begin{table*}[t]
 \centering
-\caption{The data-reduction ladder. Per-face cost while ENGAGED (4\,Hz), measured on the Pi Zero 2\,W; payloads include protocol and TCP/IP headers; marginal power from the model of \cref{sec:energy} for a day with 30\% of time in conversation.}
+\caption{The data-reduction ladder. Per-face cost while ENGAGED (4\,Hz), measured on the Pi Zero 2\,W (n/a: MediaPipe does not run on it); marginal power from the model of \cref{sec:energy} for a day with 30\% of time in conversation.}
 \label{tab:ladder}
 \setlength{\tabcolsep}{4pt}
 \begin{tabular}{@{}lrrrrrrl@{}}
@@ -155,14 +197,18 @@ On-device INT8 CNN & \LatCnn & \CpuCnn & 0 & 0 & \PowCnn & \DeployedAcc & nothin
 \textbf{Cascade (CNN $\rightarrow$ companion)} & \LatCnn & \CpuCascade & \BytesCascade & \KBCascade & \PowCascade & \CascadeAcc & \CascadeEscPct\% of crops \\
 \bottomrule
 \end{tabular}\\[2pt]
-{\footnotesize $^\ast$if the companion's detector finds the face; the baseline also pays the camera and radio continuously, with no SCAN state.}
+{\footnotesize Bytes per face: JPEG payload of the benchmark frame (1050\,B crop; the FER2013 mean is \CropBytes\,B); KB/min also includes protocol and TCP/IP headers. $^\ast$if the companion's detector finds the face; the baseline also pays the camera and radio continuously, with no SCAN state.}
 \end{table*}
 
-\textbf{Cascade threshold.} Sweeping $\tau$ on the validation set, we choose the smallest escalation share whose accuracy is within 2 points of the companion alone; this gives $\tau^\ast=\TauStar$. On the test set the cascade escalates \CascadeEscPct\% of faces and reaches \CascadeAcc\% (\cref{fig:curves}a), \CascadeGain{} points above the student alone and close to the companion's \TeacherDeployedAcc\%. The quality of quantisation matters here: with the INT8 MobileNetV3, whose confidence is poorly calibrated after quantisation, the same rule escalates \VthreeCascadeEscPct\% of faces. On the test set the cascade even slightly exceeds the companion around 37\% escalation (72.3\%), but this does not appear on the validation set, so we do not rely on it.
+\textbf{Full runs on the board.} We then ran each of the four configurations for two minutes on the Pi over home WiFi, with the companion on a desktop. On this clip streaming sent \RunStreamMB\,MB of payload and the cascade \RunCascadeKB\,KB, \RunRatio{} times less, including its cue messages. The cascade escalated \RunEscalated{} of \RunFaces{} faces (\RunEscPct\%), with a median round trip of \RunReplyMs\,ms (95th percentile \RunReplyPninetyfive\,ms) and \RunRss\,MB of peak memory. Without the replay, its measured CPU time was \RunCascadeCpu\,s against \RunCascadeCpuModel\,s predicted from the stage timings. For the crop, CNN and cascade runs the prediction is within \RunModelErrPct\%. It covers only about \RunStreamCpuPct\% of the streaming baseline's CPU time, so that baseline's modelled power, most of it radio, is slightly too low.
 
-\textbf{Silence when unsure.} Because the cue is a mood, the device can also stay silent when the mood confidence is low. \Cref{fig:curves}b shows that the cues actually given become more reliable as the device speaks less: the INT8 student's mood accuracy rises from \SelAll\% when it always speaks to \SelHalf\% when it speaks for the most confident half of faces.
+\textbf{Cascade threshold.} Sweeping $\tau$ on the validation set, we choose the smallest escalation share whose accuracy is within 2 points of the companion alone; this gives $\tau^\ast=\TauStar$. On the test set the cascade escalates \CascadeEscPct\% of faces and reaches \CascadeAcc\% (\cref{fig:curves}a), \CascadeGain{} points above the student alone and close to the companion's \TeacherDeployedAcc\%. Escalation corrects \SigGained{} errors and introduces \SigLost{} (exact McNemar test, $p<0.001$, 95\% bootstrap interval \SigCILow{} to \SigCIHigh{} points). For the three mood cues, accuracy rises from \DeployedMood\% to \CascadeMood\%, a difference this test set cannot distinguish from zero ($p=\SigMoodP$). On escalated faces the teacher is correct only \SigEscTeacher\% of the time and the student \SigEscStudent\%. We therefore favour the local model for mood cues alone. Escalation improves seven-class accuracy. Poor confidence calibration after INT8 quantisation makes MobileNetV3 escalate \VthreeCascadeEscPct\% of faces under the same rule.
 
-\textbf{Crop compression.} The escalated crop is a $48\times48$ greyscale JPEG. At this resolution compression artefacts hit the teacher hard: accuracy is \JpegRaw\% on raw pixels (\num{2304}\,B), \JpegNinety\% at quality 90 (\CropBytes\,B), \JpegSeventy\% at 70 and \JpegFifty\% at 50. We use quality 90: going lower saves a few hundred bytes, which is negligible next to the radio's wake-up cost per message, and costs several accuracy points.
+\textbf{Escalation on real video.} FER2013 faces are not conversation. We ran the same cascade program, on a workstation, for 55\,s on each of \ClipRuns{} Wikitongues clips of people talking to a camera (Wikimedia Commons, CC BY and CC BY-SA). It escalated \ClipEscalated{} of \ClipFaces{} faces: \ClipEscPct\%, against \CascadeEscPct\% on FER2013, and between \ClipEscLow\% and \ClipEscHigh\% depending on the clip. The student is confident less often on these clips, and radio cost grows with the share escalated: at the clips' share the cascade's marginal power is \PowCascadeClips\,mW instead of \PowCascade\,mW. The clips have no expression labels, so they say nothing about accuracy.
+
+\textbf{Silence when unsure.} Because the cue is a mood, the device can also stay silent when the mood confidence is low. \Cref{fig:curves}b shows that the cues actually given become more reliable as the device speaks less: the INT8 student's mood accuracy rises from \SelAll\% when it always speaks to \SelHalf\% when it speaks for the most confident half of faces. This option was switched off in the video and Pi runs.
+
+\textbf{Crop compression.} The escalated crop is a $48\times48$ greyscale JPEG. Compression artefacts hit the teacher hard at this size: accuracy is \JpegRaw\% on raw pixels (\num{2304}\,B), \JpegNinety\% at quality 90 (\CropBytes\,B), \JpegSeventy\% at 70 and \JpegFifty\% at 50. We use quality 90: the bytes saved below it are negligible next to the radio's wake-up cost per message.
 
 \begin{figure}[t]
 \centering
@@ -172,22 +218,22 @@ On-device INT8 CNN & \LatCnn & \CpuCnn & 0 & 0 & \PowCnn & \DeployedAcc & nothin
 \label{fig:curves}
 \end{figure}
 
-\section{Beyond expressions: head cues for free}
+\section{Beyond expressions: head cues and their limit}
 \label{sec:head}
 
-For a blind wearer, whether someone is coming closer, is facing them, or nods or shakes their head matters as much as their expression. All three can be read from what the glasses already compute. With each face box, YuNet~\cite{wu2023yunet} returns five points: eyes, nose tip and mouth corners. After removing roll, the nose tip's horizontal offset from the eye midpoint, in inter-ocular distances, is a yaw proxy, and its height between the eye line and the mouth line is a pitch proxy. \emph{Facing} is $|\text{yaw}|<0.15$ (about $25^\circ$) held for \SI{0.5}{\second}, with hysteresis. \emph{Approaching} and \emph{moving away} come from the slope of the logarithm of face width over one second. A \emph{nod} or \emph{shake} is at least two alternating pitch or yaw movements above a threshold within \SI{1.5}{\second}. All windows are in seconds, so the detectors run unchanged at any rate. The tracker costs \PiHeadCuesMs\,ms per update on the Pi; the real cost is how often the detector runs.
+A wearer also needs to know whether someone is coming closer, is facing them, nods or shakes their head. All can be read from what the glasses already compute. With each face box, YuNet~\cite{wu2023yunet} returns five points: eyes, nose tip and mouth corners. After removing roll, the nose tip's horizontal offset from the eye midpoint, in inter-ocular distances, is a yaw proxy, and its height between the eye line and the mouth line is a pitch proxy. \emph{Facing} is $|\text{yaw}|<0.15$ (about $25^\circ$) held for \SI{0.5}{\second}, with hysteresis. \emph{Approaching} and \emph{moving away} come from the slope of the logarithm of face width over one second. A \emph{nod} or \emph{shake} is at least two alternating pitch or yaw movements above a threshold within \SI{1.5}{\second}. The tracker costs \PiHeadCuesMs\,ms per update on the Pi; the real cost is the detector.
 
-\textbf{Obstacle 3: nods are faster than the expression loop.} A nod is a down-up movement lasting about half a second, so the 4\,Hz ENGAGED loop samples it only two or three times. The detector's point jitter is also comparable to the movement: at \SI{1}{\metre} the eyes are 16\,px apart in the $320\times240$ image, so one pixel of jitter equals the pitch signal of a $10^\circ$ nod. Two knobs help, each at a price: running the detector more often than the classifier, and running it on the $640\times480$ main image (\PiDetectMainMs\,ms instead of \PiDetectLoresMs\,ms on the Pi).
+\textbf{Two knobs.} A nod can last about half a second, so the 4\,Hz ENGAGED loop may sample it only two or three times; and at \SI{1}{\metre} the eyes are about 16\,px apart in the $320\times240$ image, so a pixel of detector jitter is comparable to a small nod. The detector can run more often than the classifier, or on the $640\times480$ main image (\PiDetectMainMs\,ms instead of \PiDetectLoresMs\,ms on one Pi core).
 
-\textbf{Evaluation.} We recorded \CueSessions{} sessions (\CueMinutes{} minutes) of the author following shuffled on-screen prompts with a 30\,fps webcam: nod, shake, look at the camera, talk while looking at it, turn away, step back and return. The prompt times are the labels. For each detector input and rate, thresholds are tuned on the other sessions (leave one session out) for the highest recall with at most \CueMaxFalse{} false gesture cue per minute, then scored on the held-out session. At 4\,Hz the detector finds \CueRecallLoresFour\% of the \CuePrompted{} prompted nods and shakes; at 10\,Hz it finds \CueRecallLoresTen\% on the low-resolution image and \CueRecallMainTen\% on the main image (\cref{fig:gestures}).
+\textbf{Evaluation.} This is an \emph{agreement} test, not an accuracy test. The best labelled conversation videos we found~\cite{vuillecard2024ccdbhg} require a signed licence, so we used \RateClips{} of the openly licensed clips (\RateMinutes{} minutes, at least 24\,fps, no gesture labels). The reference is our own tracker, with the same default thresholds, on every frame of the $640\times480$ image. It gives \RateRef{} gesture cues: \RateShakes{} shakes and \RateNods{} nod, some of which may be head movement during speech. We count how many each cheaper setting also gives, with the same kind, within \SI{0.75}{\second} (\cref{fig:rates}).
 
-\textbf{Chosen setting.} We take the cheapest setting on the Pi whose recall is within 5 points of the best: the detector at \HeadRate\,Hz on the \HeadInput{} image, with the classifier still at 4\,Hz. It finds \HeadNod\% of nods and \HeadShake\% of shakes with \HeadFalse{} false gesture cues per minute, tracks facing correctly \HeadFacing\% of the time and detects \HeadApproach\% of approaches and departures, for \HeadPow\,mW of extra marginal power (\cref{sec:energy}).
+\textbf{Obstacle 3: the smaller image hides head gestures.} We expected the rate to be the main limit. On the main image it does matter: \RateMainFour{} of the \RateRef{} reference cues survive at 4\,Hz, \RateMainTen{} at 10\,Hz and \RateMainFifteen{} at 15\,Hz. On the $320\times240$ image, however, only \RateLoresAll{} survive even when \emph{every} frame is processed, so a faster detector does not make up for the smaller image. With \RateRef{} unlabelled cues this is an early indication, not a result about recall, and it says almost nothing about nods. And the setting that keeps most cues does not fit the board: one $640\times480$ detection takes \PiDetectMainMs\,ms on one core and \PiDetectMainFourMs\,ms on all four, at most \PiDetectMainFourHz\,Hz with nothing else running. So the glasses run head cues on the $320\times240$ detections they already compute at 4\,Hz, and we do not claim they detect nods reliably. The fix is cheaper pixels where they matter: detect on the small image, then track the face points in a full-resolution crop. Facing and approach cues are implemented but not evaluated.
 
 \begin{figure}[t]
 \centering
-\IfFileExists{figures/gestures.pdf}{\includegraphics[width=0.62\columnwidth]{figures/gestures.pdf}}{\fbox{\parbox{0.6\columnwidth}{\centering figure needs ml.eval\_cues}}}
-\caption{Held-out nod and shake recall against the detector's rate in ENGAGED, on the low-resolution and main images (dotted: about \SI{1.5}{\metre} away). Thresholds are tuned on the other sessions with at most \CueMaxFalse{} false cue per minute.}
-\label{fig:gestures}
+\includegraphics[width=0.5\columnwidth]{figures/rates.pdf}
+\caption{Share of the \RateRef{} reference gesture cues that each detector setting also gives. Reference: every frame, $640\times480$. This is agreement, not accuracy.}
+\label{fig:rates}
 \end{figure}
 
 \section{Energy model and battery life}
@@ -195,22 +241,30 @@ For a blind wearer, whether someone is coming closer, is facing them, or nods or
 
 Without a power meter we combine measured \emph{activity} with published \emph{power}. For each state we measure the CPU time per tick on the Pi and convert it with a per-core power of \SI{0.45}{\watt}~\cite{geerling2021zero2}; each message costs the WiFi transfer power of \SI{0.94}{\watt}~\cite{cnx2021zero2} for its air time plus an assumed \SI{0.2}{\second} before the radio returns to power save. On top come the idle board (\SI{0.60}{\watt}~\cite{cnx2021zero2}), the camera (about \SI{0.7}{\watt}~\cite{raspitv2016camera}) and, when the radio is needed at all, its associated-idle power (\SI{55}{\milli\watt}). We then vary every constant by $-50\%$ and $+50\%$.
 
-\textbf{Results.} \SensitivitySentence{} The cascade's escalations cost \PowCascadeRadio\,mW of radio on average, the price of \CascadeGain{} accuracy points over the on-device CNN.
+\textbf{Results.} \SensitivitySentence{} During conversation we estimate \PowCascadeEngaged\,mW of marginal power for the cascade. Streaming uses \PowStream\,mW, or \PowRatioEngaged{} times as much. Averaged over the day, the gap widens to \PowCascade{} versus \PowStream\,mW because streaming never enters SCAN. Whole-device estimates are \PowTotalCascade\,W and \PowTotalStream\,W respectively, a \PowTotalSavingPct\% saving. The assumed \SI{0.2}{\second} radio tail accounts for \PowStreamTailPct\% of streaming's marginal power. WiFi power save was on by default (tail unmeasured). We also assume conversation occupies 30\% of the day. The on-device CNN, cascade and streaming retain their order at any conversation share, but crop-and-send exceeds streaming above \ScenarioBreakEvenPct\%. Escalations cost \PowCascadeRadio\,mW above the CNN alone, or \PowCascadeOverCnn\,mW including associated-idle power, for a gain of \CascadeGain{} points on seven classes. If the glasses already maintain a phone link (\cref{sec:vision}), only the \PowCascadeRadio\,mW is additional.
 
-\textbf{The platform floor dominates.} The marginal power of the best configuration is \PowCnn\,mW, while the idle board and camera draw about \SI{1.3}{\watt}. On a Ray-Ban-sized \SI{0.78}{\watt\hour} cell the glasses would last \HoursRayBanCnn\,h; on Envision's \SI{2.96}{\watt\hour} battery \HoursEnvisionCnn\,h. The software optimisations in this paper reduce the \emph{marginal} cost several-fold, but the Pi Zero is a development stand-in: a production device needs a microcontroller-class SoC with a small neural accelerator and an always-on, low-resolution wake-up camera, for which our marginal figures are the relevant budget.
+\textbf{The platform floor dominates.} The on-device CNN adds \PowCnn\,mW to the roughly \SI{1.3}{\watt} drawn by the idle board and camera. For a Ray-Ban-sized \SI{0.78}{\watt\hour} cell we estimate \MinRayBanCnn{} minutes with the CNN and \MinRayBanCascade{} with the cascade. An example \SI{800}{\milli\ampere\hour} (\SI{2.96}{\watt\hour}) cell gives the CNN \HoursEnvisionCnn\,h. Mentra Live reports 45 minutes of video calling from a \SI{260}{\milli\ampere\hour} cell~\cite{mentra2026}. Our software cuts the \emph{marginal} cost several-fold on this development board. For production we need a microcontroller-class SoC, a small neural accelerator and an always-on, low-resolution wake-up camera. Our marginal estimates give the processing and radio budget for that design.
 
 \section{From cue glasses to private AI glasses}
 \label{sec:vision}
 
-The split above is not specific to faces. The glasses are a low-power sensor and cue device; the phone is a private hub that runs open-weights models; the only path between them is the local link, and the phone application needs no internet permission, so no audio or video can leave the wearer's devices. Two design choices follow from the measurements of this paper. \emph{Audio is captured by the phone, not the glasses:} streaming \SI{16}{\kilo\hertz} speech from the glasses would keep the radio busy at \SI{256}{\kilo\bit\per\second}, far above the escalated crops, while the phone's microphone hears the conversation at no cost to the glasses' battery. \emph{Frames are sent only on request:} a question such as ``what is in front of me?'' sends one frame, the analogue of an escalation the wearer chooses.
+The same split could support a private assistant, though we have yet to build the phone app. The glasses sense and give cues. The phone would run open-weights models locally, returning text at a few bytes per second. The design allows only the local link. We tested the assistant offline. We consider where to capture speech, how to present cues and when to send frames.
 
-\textbf{Feasibility.} We ran the phone side on a workstation restricted to \AsstThreads{} CPU threads and no GPU, \AsstOffline{} (\cref{tab:assistant}): Whisper-small~\cite{radford2023whisper} for speech recognition and Gemma~3~\cite{gemma2025gemma3} with 1 and 4 billion parameters, 4-bit quantised, in llama.cpp. The tasks are captions, translation of a Greek sentence, three reply suggestions conditioned on what the partner said \emph{and} on the glasses' cues (``smiling, facing you, nodded''), and a one-sentence scene description from one frame. Desktop cores are faster than a phone's, so these latencies are a lower bound for a phone CPU; phones with neural accelerators may do better.
+\emph{Microphone placement} remains open. Glasses sit nearer the conversation than a pocketed phone. Raw \SI{16}{\kilo\hertz}, 16-bit speech keeps the modelled radio awake at \SI{256}{\kilo\bit\per\second}, far above crop traffic. Compression or transmitting only during speech could help. Both remain unmeasured. Phone capture draws no glasses power.
 
-\textbf{Findings.} Captions run at about a quarter of real time, and suggestions and translations arrive within one to four seconds, so the conversational features are practical on a phone-class CPU. The 4B model's suggestions fitted both the words and the cues; the 1B model's ignored them (``Busy, thanks'' to a smiling invitation) until the prompt asked explicitly for replies that fit what was said and how the other person looked. Scene description is different: encoding one image takes about \LlmFourDescribeFirst\,s on four threads, so it needs the phone's GPU or NPU, while the glasses already answer the common questions (is someone there, facing me, nodding, smiling) in milliseconds. \emph{Obstacle 4: the prompt can make the model see things.} Our first scene prompt asked for ``people, where they are, and what they are doing''; for a frame with a single face on a grey background the model replied that people were standing in a street. Asking it to describe only what is clearly visible fixed the scene, but it still added glasses the person did not wear. A device that tells a blind wearer what is in front of them must therefore never presuppose content in its prompts, and should report its own uncertainty.
+Without optics, our default \emph{earphone} is simpler and cheaper for tones and short words. We exclude its power pending selection and measurement. Glasses-side synthesis (CPU time) and phone-side synthesis (transmitted audio) remain unmeasured. Displayed captions and translations serve wearers who cannot hear. Three suggested replies, icons or arrows stay visible without interrupting conversation. Colour displays could show magnified camera images for low vision.
+
+Our chosen 0.96-inch $128\times64$ monochrome OLED costs \$\DispOledPrice{} and typically draws \DispOledMw\,mW half-lit~\cite{oled2009datasheet}. Conversation-only use averages \DispOledAvgMw\,mW, raising cascade marginal power from \PowCascade\,mW to \PowCascadeDisp\,mW and cutting Ray-Ban-sized battery life by \DispOledMinLost{} minutes. See-through optics (mirror or lens) await design. Sony's 0.39-inch colour ECX334 micro-OLED panel draws \DispMicroLowMw--\DispMicroMw\,mW~\cite{sony2018ecx334}, comparable to engaged on-glasses computing (\PowCnnEngaged\,mW), and costs \$\DispMicroPrice{} excluding driver and optics. During conversation, our choice of text display can affect power draw as much as where we run the computation.
+
+\emph{Frames would be sent only on request} (not implemented yet): a question such as ``what is in front of me?'' would send one frame, the analogue of an escalation the wearer chooses.
+
+\textbf{Feasibility.} We ran the phone side on a workstation restricted to \AsstThreads{} CPU threads and no GPU, \AsstOffline{} (\cref{tab:assistant}): Whisper-small~\cite{radford2023whisper} for speech recognition and Gemma~3~\cite{gemma2025gemma3} with 1 and 4 billion parameters, 4-bit quantised, in llama.cpp. The tasks are captions, translation of a Greek sentence, three reply suggestions conditioned on what the partner said \emph{and} on the glasses' cues (``smiling, facing you, nodded''), and a one-sentence scene description from one frame. Desktop cores are faster than a phone's, so these latencies are a lower bound for a phone CPU.
+
+\textbf{Findings.} Captions run at about a quarter of real time, and suggestions and translations arrive within one to four seconds, on the desktop CPU; whether a phone is fast enough is still to be measured. The following quality remarks rest on single examples. The 4B model's suggestions fitted both the words and the cues; the 1B model's ignored them (``Busy, thanks'' to a smiling invitation) until the prompt asked explicitly for replies that fit what was said and how the other person looked. Scene description is different: the first word takes about \LlmFourDescribeFirst\,s on four desktop threads, mostly to encode the image, so it would need a GPU or NPU, while the glasses detect and classify a face in about \LatCnn\,ms. \emph{Obstacle 4: the prompt can make the model see things.} Our first scene prompt asked for ``people, where they are, and what they are doing''; for a frame with a single face on a grey background the model replied that people were standing in a street. Asking it to describe only what is clearly visible fixed the scene, but it still added glasses the person did not wear. A device that tells a blind wearer what is in front of them must therefore never presuppose content in its prompts, and should report its own uncertainty.
 
 \begin{table}[t]
 \centering
-\caption{Phone-side assistant on \AsstThreads{} desktop CPU threads, networking off. Latency to the first word and to the full answer; median of three runs.}
+\caption{Assistant feasibility (not a phone): models on \AsstThreads{} desktop CPU threads, networking off. Latency to the first word and to the full answer; median of three runs.}
 \label{tab:assistant}
 \setlength{\tabcolsep}{3pt}
 \begin{tabular}{@{}llrr@{}}
@@ -218,7 +272,6 @@ The split above is not specific to faces. The glasses are a low-power sensor and
 Task & Model (on disk) & first (s) & total (s) \\
 \midrule
 Captions, English (\AsrEnAudio\,s) & Whisper-small (\AsrMB\,MB) & -- & \AsrEnWall \\
-Captions, Greek$^\dagger$ (\AsrElAudio\,s) & Whisper-small & -- & \AsrElWall \\
 Reply suggestions & Gemma 3 1B (\LlmOneMB\,MB) & \LlmOneSuggestFirst & \LlmOneSuggestTotal \\
 Reply suggestions & Gemma 3 4B (\LlmFourMB\,MB) & \LlmFourSuggestFirst & \LlmFourSuggestTotal \\
 Greek$\rightarrow$English text & Gemma 3 1B & \LlmOneTranslateFirst & \LlmOneTranslateTotal \\
@@ -226,52 +279,32 @@ Greek$\rightarrow$English text & Gemma 3 4B & \LlmFourTranslateFirst & \LlmFourT
 Scene description (1 frame) & Gemma 3 4B + vision & \LlmFourDescribeFirst & \LlmFourDescribeTotal \\
 \bottomrule
 \end{tabular}\\[2pt]
-{\footnotesize Resident memory: Gemma 3 1B \LlmOneRss\,MB, 4B with vision \LlmFourRss\,MB. Speech is synthesised; $^\dagger$the synthetic Greek voice is too robotic for a meaningful transcript, so only its latency is reported.}
+{\footnotesize Resident memory: Gemma 3 1B \LlmOneRss\,MB, 4B with vision \LlmFourRss\,MB. Speech is synthesised.}
 \end{table}
 
 \section{Data management}
 
 \textbf{Volumes and rates.} The camera produces \SI{460}{\kilo\byte} of YUV per frame; streaming JPEG frames at 4\,Hz would move \KBStream\,KB per minute. In the cascade, data volume is proportional to uncertainty, not to time: \KBCascade\,KB per minute of conversation and nothing in SCAN.
-\textbf{Locations and formats.} \emph{Glasses:} frames live only in two camera buffers in RAM and are overwritten within a second; the crop is a 2,304-byte array; blendshapes are 52 bytes. \emph{Link:} escalations are a 5-byte header plus a greyscale JPEG crop; the reply is two bytes (class, confidence). \emph{Companion:} decodes, classifies and discards; nothing is written to storage. Speech is recognised on the phone and kept only as the recent text the assistant needs; frames for scene questions are sent only when the wearer asks and are discarded after the answer. \emph{Cloud:} none.
+\textbf{Locations and formats.} \emph{Glasses:} frames live only in two camera buffers in RAM and are overwritten within a second; the crop is a 2,304-byte array; blendshapes are 52 bytes. \emph{Link:} escalations are a 5-byte header plus a greyscale JPEG crop; the reply is two bytes (class, confidence). \emph{Companion:} decodes, classifies and discards crops, and keeps the last 20 cue events in memory; nothing is written to storage. In the planned phone app, speech would be recognised on the phone and kept only as the recent text the assistant needs; frames for scene questions (planned) would be sent only when the wearer asks and discarded after the answer. \emph{Cloud:} none.
 \textbf{Retention.} Zero for images. The only persistent record is optional: a local log of the mood cues with timestamps, kept on the wearer's device for the wearer.
-\textbf{Head-cue recordings.} The \CueMinutes{} minutes of evaluation video show only the author, stay on the workstation and are not published; the glasses store none.
+\textbf{Evaluation video.} Ten Wikitongues clips (nine used), each checked against its published SHA-1; they are not redistributed, and the download script lists each title, licence and credit.
 \textbf{Training data.} FER2013 (\num{35887} images) is used offline on a workstation; models are deployed as files of \DeployedKB\,KB (student) and \TeacherMB\,MB (teacher).
-\textbf{Bystanders.} The person being looked at is the data subject. The design never identifies anyone, stores no images and lights an LED whenever the camera is active.
+\textbf{Bystanders.} The person being looked at is the data subject. The design never identifies anyone, stores no images and would light an LED whenever the camera is active.
 
 \section{Comparison with existing products}
 
-\begin{table}[t]
-\centering
-\caption{Related assistive devices.}
-\label{tab:products}
-\setlength{\tabcolsep}{2.5pt}
-\begin{tabular}{@{}lllr@{}}
-\toprule
-Device & Expressions & Inference & Price \\
-\midrule
-Envision Glasses~\cite{envision2023} & yes & cloud & \$2,500 \\
-OrCam MyEye~\cite{orcam2023} & no (faces only) & on device & \pounds2,700+ \\
-Superpower Glass~\cite{voss2019superpower} & yes (autism) & phone & research \\
-Ray-Ban Meta & no dedicated feature & cloud & -- \\
-\textbf{This work} & \textbf{yes, + nod, facing} & \textbf{glasses + phone} & \textbf{$\approx$\$60} \\
-\bottomrule
-\end{tabular}
-\end{table}
 
-\Cref{tab:products} positions this work. Envision describes facial expressions through a cloud service on Google Glass hardware; OrCam works offline but recognises identities rather than expressions; Superpower Glass, evaluated in a 71-child randomised trial, improved socialisation scores of autistic children~\cite{voss2019superpower} with classification on a phone. Mainstream AI glasses such as Ray-Ban Meta offer a general assistant, but it answers through the cloud. Our design is the only one in which expression cues are produced on the glasses by default, images leave the glasses only when the device itself is unsure, and the general assistant runs on the wearer's phone with no network, at a bill of materials around \$60 plus the phone the wearer already owns.
+The closest design is MentraOS~\cite{mentra2026}, an open-source operating system for smart glasses. Its apps, including captions and translation, run on the wearer's phone to conserve the glasses' battery. The \$449 Mentra Live glasses have a camera, microphones and speakers. We measure which tasks the glasses can usefully run themselves. Envision reports real-time facial expression descriptions on its assistive glasses~\cite{envision2023}. In a randomised trial with 71 autistic children, Superpower Glass improved socialisation scores using Google Glass and a smartphone app~\cite{voss2019superpower}. We compute expression cues on the glasses by default, send only uncertain face crops and keep the planned assistant on the wearer's phone. Our design uses off-the-shelf parts.
 
 \section{Ethics, regulation and limitations}
 
-The EU AI Act prohibits emotion recognition in workplaces and education, except for medical or safety reasons, and requires deployers to inform the people exposed~\cite{euaiact2024}. Its Recital 18 excludes ``the mere detection of readily apparent expressions \ldots\ such as a frown or a smile'' unless used to infer emotions. We therefore report \emph{expressions and moods} rather than inner emotions, which also answers the scientific critique of inferring emotions from faces~\cite{barrett2019emotional}, and treat the device as assistive technology; we do not claim legal certainty. The phone-side assistant also processes the partner's \emph{speech}; it is recognised on the phone, kept only as recent text and never recorded, but the partner should be told, as with the camera LED.
+The EU AI Act prohibits emotion recognition in workplaces and education, except for medical or safety reasons, and requires deployers to inform the people exposed~\cite{euaiact2024}. Its Recital 18 excludes ``the mere detection of readily apparent expressions \ldots\ such as a frown or a smile'' unless used to infer emotions. We therefore report \emph{expressions and moods} rather than inner emotions, which also answers the scientific critique of inferring emotions from faces~\cite{barrett2019emotional}, and treat the device as assistive technology; we do not claim legal certainty. The planned phone-side assistant would also process the partner's \emph{speech}; by design it is recognised locally, kept only as recent text and never recorded, but the partner should be told, as with the camera LED.
 
-\textbf{Limitations.} FER2013 is posed, web-scraped and mostly frontal; a glasses camera sees motion, profile views and backlight, and we could not quantify this domain gap. Demographic bias is not measurable with FER2013. The camera module itself was not measured (frames were replayed from a recording), and energy figures are modelled from published measurements, not metered, which is why we only claim results that survive the sensitivity analysis. The head-cue sessions show one person, the author, in front of a static webcam; the wearer's own head motion, several faces and other people's ways of nodding are not covered. No user study has been done; the next step is a co-design session with a local association of blind and visually impaired people and with autistic self-advocates, who must decide which cues are useful at all.
+\textbf{Limitations.} FER2013 is web-scraped still images; a glasses camera sees motion, profile views and backlight. The higher escalation share on video hints at this domain gap, but without labels we cannot measure its effect on accuracy. Demographic bias is not measurable with FER2013. The camera module itself was not measured (frames were replayed from a recording), and energy figures are modelled from published measurements, not metered, which is why we only claim results that survive the sensitivity analysis. Head cues were compared with our own full-rate reference, not with labels, on few cues and almost no nods; the clips have a mostly static camera and one person each, so the wearer's own head motion and several faces are not covered. No user study has been done; the next step is a co-design session with a local association of blind and visually impaired people and with autistic self-advocates, who must decide which cues are useful at all.
 
 \section{Conclusion and future work}
 
-Asking where a wearable assistant should compute turns a vague ``AI glasses'' idea into measurable engineering. On a \$15 board, a scan/engage state machine, an INT8 MobileNetV2 and confidence-gated escalation deliver companion-level accuracy while sending a small fraction of crops and no frames, and the detector's five face points add approach, facing, nod and shake cues without another model. The same split makes the glasses a general, private AI device: open-weights models on the wearer's phone already caption, translate, suggest replies and describe a scene with no network connection. Next steps are temporal models over short face tracks, a microcontroller-class platform with a neural accelerator, haptic cue design with users, and an open-hardware frame.
-
-\section*{Acknowledgment}
-\AcknowledgmentText
+We compared ways to share computation between glasses and a phone. On the \$15 board, our scan/engage state machine runs an INT8 MobileNetV2 and escalates uncertain faces. The cascade comes within two percentage points of the companion on FER2013 while sending a minority of crops and no full frames. The detector's five landmarks give head cues without another model, although the setting that preserves most reference gestures is too slow for the board. The local model uses the least power and suffices for mood cues. Escalation improves seven-class accuracy at a small radio cost. Face detection takes most of the processing time. The same split could support other private assistance. On a desktop CPU, open-weights models produced captions, translations, reply suggestions and an image description offline. We plan to assemble the camera, microphone, display, earphone, battery and frame in \cref{fig:design}, build and measure the app on a phone, evaluate head cues on labelled video, test a microcontroller-class platform with a neural accelerator and design cues with users.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}

@@ -1,22 +1,24 @@
-# Seeing a Smile at the Edge
+# OpenLens
 
 Private AI glasses. The glasses are a low-power sensor and cue device; the
-wearer's phone is a private hub running open-weights models with no internet
-access, so no audio or video leaves the wearer's devices.
+wearer's phone is meant to be a private hub running open-weights models, with
+no audio or video sent to external services. There is no phone app yet: the
+assistant was tested on a desktop CPU with networking switched off.
 
 The first application is assistive: the glasses tell their wearer, through a
 short sound or vibration, what the face in front of them is doing (smiling,
 frowning, surprised; positive, neutral or negative mood; approaching, facing
 them, nodding or shaking their head), for people who have difficulty
 perceiving facial cues in conversation (low vision, autism, face blindness,
-some neurological conditions). On the phone side, a local assistant captions
-speech, translates, suggests replies using the glasses' cues, and describes
-the scene on request.
+some neurological conditions). A local assistant, run on the desktop for now,
+captions speech, translates and suggests replies using the glasses' cues; it
+can also describe an image (sending one from the glasses is not implemented).
 
 The engineering question is **where the computation should run**. The
 glasses are a Raspberry Pi Zero 2 W with a Pi Camera Module; the companion is
-the wearer's phone (a laptop in the experiments). Five partitions are
-implemented and measured, and the proposed design is a cascade:
+the wearer's phone (a desktop computer in the experiments). Five partitions are
+implemented; four are measured on the Pi (MediaPipe's package needs AES
+instructions the Pi Zero 2 W lacks). The proposed design is a cascade:
 
 - **SCAN / ENGAGED state machine**: a tiny YuNet face detector runs once per
   second on a 160x120 image until someone is close enough to talk to; then
@@ -27,14 +29,15 @@ implemented and measured, and the proposed design is a cascade:
   reply is two bytes. Camera frames never leave the glasses.
 - **Silence when unsure**: a cue is given only when the smoothed mood changes
   and the device is confident.
-- **Head cues for free** (`device/cues.py`): the detector's five face points
+- **Head cues without another model** (`device/cues.py`): the detector's five face points
   also give *approaching / moving away*, *facing you / turned away*, *nod* and
-  *shake*. Nods are faster than the 4 Hz expression loop, so the detector can
-  run faster than the classifier (`--pose-rate`).
+  *shake*. Most gesture cues need a 640x480 detector input, which is too slow
+  for this board (459 ms on one core), so gesture cues are not reliable yet.
 
 Results on FER2013 (PrivateTest): companion ResNet-18 71.8%, INT8
 MobileNetV2 on the glasses 69.3%, cascade 70.5% with 9% of faces escalated.
-See `paper/` for the HiPEAC Student Challenge 2027 report.
+On nine real video clips the cascade escalates more: 20% of faces
+(0.5% to 39% per clip). See `paper/` for the HiPEAC Student Challenge 2027 report.
 
 ## Layout
 
@@ -45,6 +48,7 @@ See `paper/` for the HiPEAC Student Challenge 2027 report.
 | `server/companion.py` | Companion server: answers frames, crops or blendshapes; keeps the glasses' cue events |
 | `assistant/` | Phone-side assistant: Whisper captions, llama.cpp-served Gemma 3 (suggestions, translation, scene), benchmark, live demo |
 | `assets/` | YuNet face detector (OpenCV Zoo) and MediaPipe Face Landmarker models |
+| `hardware/` | OpenSCAD concept model of the glasses (`openlens.scad`) and its renders; not a manufacturable design |
 | `paper/` | IEEE-style report (`main.tex`); `numbers.tex` is generated |
 | `datasets/FER2013/` | FER2013 as PNG folders (not committed; see its README) |
 | `artifacts/` | Trained models, analysis and figures (generated, not committed) |
@@ -67,8 +71,22 @@ done
 .venv/bin/python -m ml.figures
 ```
 
-Head cues are evaluated on prompted webcam sessions (the prompt times are the
-labels; recordings stay in `datasets/gestures/`, which is not committed):
+Video clips stand in for the camera. They are Wikitongues clips from Wikimedia
+Commons (CC BY / CC BY-SA; titles, licences and credits are in
+`ml/fetch_clips.py`) and are not committed. They have no gesture labels, so
+`ml.eval_rates` measures agreement with a full-rate reference, not accuracy:
+
+```sh
+.venv/bin/python -m ml.fetch_clips      # downloads slowly, SHA-1 checked; run again later if rate limited
+.venv/bin/python -m ml.eval_rates       # head cues kept at lower detector rates and sizes
+# cascade escalation on clips (companion running): repeat per clip, 55 s each
+.venv/bin/python -m device.glasses --mode cascade --tau 0.42 --source datasets/clips/video/<id>.avi \
+  --companion 127.0.0.1:7000 --seconds 55 --out artifacts/clip_runs/<id>.json
+```
+
+To measure head-cue accuracy, record prompted webcam sessions (the prompt
+times are the labels; recordings stay in `datasets/gestures/`, not committed).
+The paper does not use any:
 
 ```sh
 .venv/bin/python -m tests.test_cues                         # synthetic checks of the cue logic
@@ -82,11 +100,13 @@ reported.
 
 ## On the Pi Zero 2 W
 
-64-bit Raspberry Pi OS Lite, camera connected, same WiFi as the companion.
+64-bit Raspberry Pi OS Lite (Trixie), same WiFi as the companion. Without a
+camera, copy a converted clip and one of its frames to the Pi; use
+`--image <frame>` for the benchmark and `--source <clip>.avi` for the runs.
 
 ```sh
 # from the workstation
-rsync -a --exclude datasets --exclude .venv --exclude 'artifacts/cnn_*' --exclude 'artifacts/blendshapes_*' \
+rsync -a --exclude datasets --exclude .venv --exclude artifacts/models --exclude 'artifacts/cnn_*' --exclude 'artifacts/blendshapes_*' \
   ./ pi@glasses.local:glasses/
 # on the Pi
 cd glasses && bash device/setup_pi.sh
@@ -103,10 +123,10 @@ Full runs, with the companion started on the workstation
 Modes: `stream` (baseline), `crop`, `cnn`, `blend`, `cascade`. With
 `--companion`, every mode also forwards its cues (a few bytes each) as
 context for the phone-side assistant. Then, on the
-workstation, with `bench_pi.json` copied to `artifacts/`:
+workstation, with `bench_pi.json` copied to `artifacts/` and the runs to `artifacts/pi_runs/`:
 
 ```sh
-.venv/bin/python -m ml.energy runs/*.json   # power, battery life, ±50% sensitivity
+.venv/bin/python -m ml.energy artifacts/pi_runs/*.json   # power, battery life, ±50% sensitivity
 .venv/bin/python -m ml.paper_numbers        # paper/numbers.tex
 cd paper && latexmk -pdf main.tex
 ```
@@ -114,7 +134,9 @@ cd paper && latexmk -pdf main.tex
 ## Phone-side assistant
 
 Runs on the companion with open weights and no network. Models (downloaded
-once, hash-checked, kept in `artifacts/models/`): Whisper-small (CTranslate2
+once with `python -m assistant.fetch_models`, kept in `artifacts/models/`; the
+four large files are checked against their published SHA-256, Whisper's three
+small config and vocabulary files have none to check against): Whisper-small (CTranslate2
 INT8) and Gemma 3 1B / 4B (GGUF, Q4_K_M, from `ggml-org`), served by
 llama.cpp v1.0.0 built CPU-only (`LLAMA_CPP_BIN` points at its `build/bin`;
 configure with `-DLLAMA_USE_PREBUILT_UI=OFF` so the build downloads nothing).
@@ -127,3 +149,7 @@ unshare -rn sh -c 'ip link set lo up && .venv/bin/python -m assistant.bench --im
 .venv/bin/python -m assistant.live --port 7000
 .venv/bin/python -m device.glasses --mode cascade --tau 0.42 --companion <host>:7000
 ```
+
+## Licence
+
+GPL-3.0 (see `LICENSE`). The two model files in `assets/` keep their own licences (see `assets/README.md`).
