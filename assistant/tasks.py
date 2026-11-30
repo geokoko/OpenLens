@@ -36,3 +36,14 @@ def describe_scene(llm: Server, image_jpeg: bytes) -> Reply:
         "image; never guess or add things that are not there, and say so if the image is unclear.",
         "What is in front of me? Answer in one sentence.",
         image_jpeg=image_jpeg, max_tokens=64)
+
+
+def offer_help(llm: Server, heard: str, cues: list[str]) -> Reply:
+    """Unprompted help: one short line if the wearer probably needs it, otherwise the word NONE."""
+    seen = ", ".join(cues) if cues else "nothing notable"
+    return llm.chat(
+        f"{STYLE} You follow the conversation for the wearer and speak only when it helps. "
+        "If the other person has just used a name, term or reference that many people would not know, "
+        "explain it in one short line. If they have just asked the wearer a question, give one short line "
+        "the wearer could say. Otherwise output exactly NONE.",
+        f"The other person said: \"{heard}\"\nThe glasses observed about them: {seen}.", max_tokens=48)

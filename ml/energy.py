@@ -182,7 +182,14 @@ def main() -> None:
         cascade_with_oled_marginal_mw=cas["marginal_mw"] + 1000 * oled_avg_w,
         cascade_with_oled_minutes_lost=60 * (wh / cas["total_w"] - wh / (cas["total_w"] + oled_avg_w)))
     print("display:", json.dumps({k: round(v, 2) for k, v in display.items() if isinstance(v, float)}))
-    print("derived:", json.dumps({k: (round(v, 3) if isinstance(v, float) else v) for k, v in derived.items()}))
+    ratios = []
+    for name in base_k:
+        for f in (0.5, 1.5):
+            k = dict(base_k, **{name: base_k[name] * f})
+            ratios.append(power(cfgs[0], bench, sizes, escalated, k)["engaged_mw"]
+                          / power(cascade, bench, sizes, escalated, k)["engaged_mw"])
+    derived["engaged_ratio_range"] = [min(ratios), max(ratios)]
+    print("derived:", json.dumps({k: (round(v, 3) if isinstance(v, float) else v) for k, v in derived.items() if not isinstance(v, list)}))
 
     checks = []
     for path in map(Path, sys.argv[1:]):
