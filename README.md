@@ -150,6 +150,19 @@ unshare -rn sh -c 'ip link set lo up && .venv/bin/python -m assistant.bench --im
 .venv/bin/python -m device.glasses --mode cascade --tau 0.42 --companion <host>:7000
 ```
 
+The full loop on a recorded conversation (the clip's video is the glasses'
+camera, its sound track the phone's microphone), followed by the
+unprompted-help test on the same transcript:
+
+```sh
+ffmpeg -i datasets/clips/source/gereon/source.webm -vn -ac 1 -ar 16000 -c:a pcm_s16le datasets/clips/audio/gereon.wav
+.venv/bin/python -m assistant.loop --wav datasets/clips/audio/gereon.wav --host <this-host> --port 7000
+# when it prints "ready", on the glasses (or the same machine):
+.venv/bin/python -m device.glasses --mode cascade --tau 0.42 --source clips/gereon.avi --companion <host>:7000 --seconds 145 --out runs/loop_glasses.json
+```
+
+Copy the glasses' run to `artifacts/loop_glasses.json`; `ml.paper_numbers` reads it with `artifacts/loop.json`.
+
 ## Licence
 
 GPL-3.0 (see `LICENSE`). The two model files in `assets/` keep their own licences (see `assets/README.md`).
