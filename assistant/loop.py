@@ -177,13 +177,37 @@ def main() -> None:
     for w in workers:
         w.join()
     live_events = dict(received)
+    spoken = [r for r in rows if r["text"]]
+    unprompted: dict = {}
+
+    def save() -> dict:
+        texts = [r["text"] for r in spoken] + [r["suggest"] for r in rows if "suggest" in r]
+        report = dict(
+            clip=args.wav.stem, clip_s=clip_s, cpu=cpu_name(), threads=args.threads, model=args.model,
+            network_reachable=network_reachable(), glasses_on=args.glasses,
+            llm_on="phone" if args.phone else "this computer", phone=phone,
+            cutter=dict(pause_s=PAUSE_S, min_s=MIN_S, max_s=MAX_S), cue_window_s=CUE_WINDOW_S,
+            received=dict(events=live_events["events"], event_bytes=live_events["event_bytes"],
+                          crops=live_events["crops"], crop_bytes=live_events["crop_bytes"]),
+            utterances=len(rows), utterance_s=stats([r["audio_s"] for r in rows]),
+            asr_s=stats([r["asr_s"] for r in rows]), caption_delay_s=stats([r["caption_delay_s"] for r in rows]),
+            suggestions=sum("suggest" in r for r in rows), suggestions_skipped=sum(r.get("suggest_skipped", False) for r in rows),
+            suggestions_with_cues=sum(bool(r["cues"]) for r in rows if "suggest" in r),
+            suggest_s=stats([r["suggest_s"] for r in rows if "suggest" in r]),
+            suggest_delay_s=stats([r["suggest_delay_s"] for r in rows if "suggest" in r]),
+            display=dict(messages=len(texts), bytes=sum(len(t.encode()) for t in texts),
+                         messages_per_min=60 * len(texts) / clip_s,
+                         bytes_per_min=60 * sum(len(t.encode()) for t in texts) / clip_s),
+            unprompted=unprompted, rows=rows)
+        args.out.write_text(json.dumps(report, indent=1, ensure_ascii=False))
+        return report
+
+    save()  # the live part is on disk even if the phone drops out of the follow-up passes
 
     # Offline, on the same transcript.
-    spoken = [r for r in rows if r["text"]]
     for r in [r for r in spoken if "suggest" in r][: args.compare]:
         r["suggest_without_cues"] = tasks.suggest_replies(llm, r["text"], []).text
     llm.stop()
-    unprompted = {}
     for name in args.help_models:
         with open_llm(name) as m:
             tasks.offer_help(m, "Hello.", [])  # warm-up
@@ -193,26 +217,8 @@ def main() -> None:
             utterances=len(replies), offered=len(offered), call_s=stats([x.total_s for x in replies]),
             compute_s_per_min=60 * sum(x.total_s for x in replies) / clip_s,
             replies=[x.text for x in replies])
-
-    texts = [r["text"] for r in spoken] + [r["suggest"] for r in rows if "suggest" in r]
-    report = dict(
-        clip=args.wav.stem, clip_s=clip_s, cpu=cpu_name(), threads=args.threads, model=args.model,
-        network_reachable=network_reachable(), glasses_on=args.glasses,
-        llm_on="phone" if args.phone else "this computer", phone=phone,
-        cutter=dict(pause_s=PAUSE_S, min_s=MIN_S, max_s=MAX_S), cue_window_s=CUE_WINDOW_S,
-        received=dict(events=live_events["events"], event_bytes=live_events["event_bytes"],
-                      crops=live_events["crops"], crop_bytes=live_events["crop_bytes"]),
-        utterances=len(rows), utterance_s=stats([r["audio_s"] for r in rows]),
-        asr_s=stats([r["asr_s"] for r in rows]), caption_delay_s=stats([r["caption_delay_s"] for r in rows]),
-        suggestions=sum("suggest" in r for r in rows), suggestions_skipped=sum(r.get("suggest_skipped", False) for r in rows),
-        suggestions_with_cues=sum(bool(r["cues"]) for r in rows if "suggest" in r),
-        suggest_s=stats([r["suggest_s"] for r in rows if "suggest" in r]),
-        suggest_delay_s=stats([r["suggest_delay_s"] for r in rows if "suggest" in r]),
-        display=dict(messages=len(texts), bytes=sum(len(t.encode()) for t in texts),
-                     messages_per_min=60 * len(texts) / clip_s,
-                     bytes_per_min=60 * sum(len(t.encode()) for t in texts) / clip_s),
-        unprompted=unprompted, rows=rows)
-    args.out.write_text(json.dumps(report, indent=1, ensure_ascii=False))
+        save()
+    report = save()
     print(json.dumps({k: v for k, v in report.items() if k not in ("rows", "unprompted")}, indent=1))
     for name, u in unprompted.items():
         print(name, {k: v for k, v in u.items() if k != "replies"})

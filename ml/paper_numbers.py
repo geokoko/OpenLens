@@ -329,8 +329,22 @@ def main() -> None:
     else:
         for k in ("PhoneOneSuggest", "PhoneQwenSuggest", "DeskQwenSuggest", "PhoneRatio"):
             n[k] = MISSING
-    n["LoopPhoneSuggestMedian"] = num(pl["suggest_delay_median_s"], 1) if pl else MISSING
-    n["LoopPhoneSuggestN"] = str(pl["suggestions"]) if pl else MISSING
+    lpp = load("loop_phone.json")  # the complete run; the earlier one survives only as figures parsed from its log
+    if lpp and lpp.get("suggestions"):
+        n["LoopPhoneSuggestMedian"], n["LoopPhoneSuggestN"] = num(lpp["suggest_delay_s"]["median"], 1), str(lpp["suggestions"])
+        n["LoopPhoneCaptionMedian"], n["LoopPhoneUtterances"] = num(lpp["caption_delay_s"]["median"], 1), str(lpp["utterances"])
+    elif pl:
+        n["LoopPhoneSuggestMedian"], n["LoopPhoneSuggestN"] = num(pl["suggest_delay_median_s"], 1), str(pl["suggestions"])
+        n["LoopPhoneCaptionMedian"], n["LoopPhoneUtterances"] = num(pl["caption_delay_median_s"], 1), str(pl["captions"])
+    else:
+        for k in ("LoopPhoneSuggestMedian", "LoopPhoneSuggestN", "LoopPhoneCaptionMedian", "LoopPhoneUtterances"):
+            n[k] = MISSING
+    n["LoopAsrMedian"] = num(lp["asr_s"]["median"], 1) if lp else MISSING
+    up = (lpp or {}).get("unprompted", {}).get("qwen2.5-1.5b")
+    n["HelpPhoneOffered"] = str(up["offered"]) if up else MISSING
+    n["HelpPhoneUtterances"] = str(up["utterances"]) if up else MISSING
+    n["HelpPhonePerMin"] = num(up["compute_s_per_min"], 0) if up else MISSING
+    n["LoopPhoneSkipped"] = str(lpp["suggestions_skipped"]) if lpp and lpp.get("suggestions") else MISSING
 
     # The language model on a phone (assistant/phone.py) and the loop repeated with it.
     pb = load("phone_bench.json")
