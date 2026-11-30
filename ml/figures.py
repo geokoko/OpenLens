@@ -1,5 +1,5 @@
 """Paper figures from artifacts/analysis.json (ml/analyze.py) and, when it
-exists, artifacts/cues.json (ml/eval_cues.py).
+exists, artifacts/cue_rates.json (ml/eval_rates.py).
 
   python -m ml.figures        # writes paper/figures/*.pdf
 """
@@ -79,28 +79,22 @@ def jpeg_figure(a: dict) -> None:
     plt.close(fig)
 
 
-def gestures_figure(c: dict) -> None:
-    """Held-out nod/shake recall against the detector's sampling rate."""
-    fig, ax = plt.subplots(figsize=(2.3, 2.1))
-    styles = {("lores", "near"): ("C0", "-"), ("main", "near"): ("C1", "-"),
-              ("lores", "far"): ("C0", ":"), ("main", "far"): ("C1", ":")}
-    names = {"lores": "320×240", "main": "640×480"}
-    for (size, dist), (color, ls) in styles.items():
-        rows = sorted((r for r in c["rows"] if r["size"] == size and r["distance"] == dist
-                       and r["gesture_recall"] is not None), key=lambda r: r["rate"])
-        if rows:
-            ax.plot([r["rate"] for r in rows], [100 * r["gesture_recall"] for r in rows], ls=ls, color=color,
-                    marker="o", ms=2.5, label=f"{names[size]}, {dist}")
+def rates_figure(c: dict) -> None:
+    """Share of the full-rate reference gesture cues kept by each detector setting."""
+    fig, ax = plt.subplots(figsize=(2.3, 1.7))
+    for size, color, label in (("main", "C1", "640×480"), ("lores", "C0", "320×240")):
+        rows = sorted((r for r in c["rows"] if r["size"] == size and r["rate"]), key=lambda r: r["rate"])
+        ax.plot([r["rate"] for r in rows], [100 * r["kept"] for r in rows], color=color, marker="o", ms=2.5, label=label)
     ax.set_xscale("log")
-    ax.set_xticks([4, 6, 10, 15, 30], labels=["4", "6", "10", "15", "30"])
+    ax.set_xticks([4, 6, 10, 15], labels=["4", "6", "10", "15"])
     ax.minorticks_off()
     ax.set_xlabel("Detector rate in ENGAGED (Hz)")
-    ax.set_ylabel("Nods + shakes detected (%)")
-    ax.set_ylim(0, 100)
+    ax.set_ylabel("Reference cues kept (%)")
+    ax.set_ylim(0, 105)
     ax.grid(alpha=0.3)
-    ax.legend(loc="lower right")
+    ax.legend(loc="center right")
     fig.tight_layout()
-    fig.savefig(OUT / "gestures.pdf", metadata={"CreationDate": None})
+    fig.savefig(OUT / "rates.pdf", metadata={"CreationDate": None})
     plt.close(fig)
 
 
@@ -110,8 +104,8 @@ def main() -> None:
     cascade_figure(a)
     selective_figure(a)
     jpeg_figure(a)
-    if (ARTIFACTS / "cues.json").exists():
-        gestures_figure(json.loads((ARTIFACTS / "cues.json").read_text()))
+    if (ARTIFACTS / "cue_rates.json").exists():
+        rates_figure(json.loads((ARTIFACTS / "cue_rates.json").read_text()))
     print(f"wrote {sorted(p.name for p in OUT.glob('*.pdf'))} to {OUT}")
 
 

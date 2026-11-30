@@ -3,14 +3,14 @@
 Inputs
   artifacts/bench_pi.json   per-stage CPU time on the Pi Zero 2 W (device/bench.py)
   artifacts/analysis.json   escalation share at the chosen tau (ml/analyze.py)
-  artifacts/cues.json (optional)  head-cue accuracy per detector input and rate
-                            (ml/eval_cues.py); adds a "cascade + head cues" row
+  artifacts/clip_runs/*.json (optional)  cascade runs on video clips; their
+                            escalation share gives a second cascade power figure
   runs/*.json (optional)    full on-device runs (device/glasses.py), used to
                             check the per-stage model against measured CPU time
 
 Model (no power meter, so every constant is borrowed and labelled):
-  P_state  = ticks_per_s * (cpu_s_per_tick * P_CORE + msgs_per_tick * E_MSG)
-  E_MSG    = P_WIFI_ACTIVE * (bytes * 8 / RATE + T_TAIL)
+  P_state  = ticks_per_s * cpu_s_per_tick * P_CORE + P_WIFI_ACTIVE * awake
+  awake    = min(1, msgs_per_s * (bytes * 8 / RATE + T_TAIL))   share of time the radio is awake
   P_total  = P_FLOOR + P_CAMERA + P_WIFI_IDLE (if the radio is on) + sum_state share * P_state
 
 Each constant is varied by -50% and +50%; the paper claims only rankings
@@ -41,7 +41,17 @@ CONSTANTS = {
 
 SCENARIO = {"SCAN": 0.7, "ENGAGED": 0.3}  # share of wearing time; a person in view 30% of the day
 SCAN_HZ, ENGAGED_HZ = 1.0, 4.0
-BATTERY_WH = {"Ray-Ban Meta Gen 2 (210 mAh)": 0.78, "Envision Glasses (800 mAh)": 2.96}
+BATTERY_WH = {"Ray-Ban Meta Gen 2 (210 mAh)": 0.78, "example 800 mAh cell": 2.96}
+
+# Displays considered for the wearer's text output (not built). Power while on, in W.
+DISPLAYS = {
+    "oled": dict(name="0.96-inch 128x64 monochrome OLED", on_w=0.0173 * 3.7, price_usd=17.50,
+                 source="Univision UG-2864HSWEG01 datasheet rev. B: 17.3 mA typical from a 3.5-4.2 V supply (taken as "
+                        "3.7 V), half the pixels lit, internal DC/DC; price: Adafruit product 326, 2026-11-30"),
+    "micro_oled": dict(name="0.39-inch 1024x768 colour micro-OLED, panel only", on_w=0.246, on_w_dim=0.206, price_usd=185.0,
+                       source="Sony ECX334AF datasheet: 246 mW at 300 cd/m2, 206 mW at 200 cd/m2, all white; "
+                              "price: one Tindie seller, panel only, 2026-11-30"),
+}
 
 # Per message: 5-byte header, 2-byte reply, and IPv4+TCP headers (with
 # timestamps) on the request and the reply.
@@ -57,7 +67,6 @@ class Config:
     msgs_per_engaged_tick: float | str  # a number, or "escalated" (share from the analysis)
     radio: bool
     always_engaged: bool = False  # the streaming baseline has no state machine
-    extra: tuple[tuple[str, float], ...] = ()  # (stage, Hz) run in ENGAGED besides the classifier ticks
 
 
 def configs(student: str) -> list[Config]:
@@ -84,45 +93,30 @@ def power(cfg: Config, bench: dict, sizes: dict, escalated: float, k: dict) -> d
 
     msgs = escalated if cfg.msgs_per_engaged_tick == "escalated" else float(cfg.msgs_per_engaged_tick)
     wire = (sizes[cfg.payload] + HEADER_BYTES + REPLY_BYTES + TCPIP_BYTES) if cfg.payload else 0
-    e_msg = k["P_WIFI_ACTIVE"] * (wire * 8 / k["RATE"] + k["T_TAIL"]) if wire else 0.0
+    # Share of ENGAGED time the radio is awake; it cannot exceed all of it.
+    awake = min(1.0, ENGAGED_HZ * msgs * (wire * 8 / k["RATE"] + k["T_TAIL"])) if wire else 0.0
+    p_radio = k["P_WIFI_ACTIVE"] * awake
 
-    p_engaged = ENGAGED_HZ * (cpu_s(cfg.engaged) * k["P_CORE"] + msgs * e_msg)
-    p_engaged += sum(hz * cpu_s((stage,)) for stage, hz in cfg.extra) * k["P_CORE"]
+    p_engaged = ENGAGED_HZ * cpu_s(cfg.engaged) * k["P_CORE"] + p_radio
     p_scan = 0.0 if cfg.always_engaged else SCAN_HZ * cpu_s(cfg.scan) * k["P_CORE"]
     share = {"SCAN": 0.0, "ENGAGED": 1.0} if cfg.always_engaged else SCENARIO
     marginal = share["SCAN"] * p_scan + share["ENGAGED"] * p_engaged
-    radio = share["ENGAGED"] * ENGAGED_HZ * msgs * e_msg
+    radio = share["ENGAGED"] * p_radio
     base = k["P_FLOOR"] + k["P_CAMERA"] + (k["P_WIFI_IDLE"] if cfg.radio else 0.0)
     return dict(config=cfg.name, radio_mw=1000 * radio, engaged_mw=1000 * p_engaged, scan_mw=1000 * p_scan, marginal_mw=1000 * marginal,
                 total_w=base + marginal, bytes_per_engaged_min=60 * ENGAGED_HZ * msgs * wire,
                 hours={b: wh / (base + marginal) for b, wh in BATTERY_WH.items()})
 
 
-HEAD_RECALL_SLACK = 0.05  # accept this much less gesture recall for a cheaper detector setting
-DETECT_STAGE = {"lores": "detect_engaged_320x240", "main": "detect_full_640x480"}
-
-
-def head_choice(cues: dict, stages: dict) -> dict | None:
-    """Cheapest (input, rate) whose held-out near-distance gesture recall is within
-    HEAD_RECALL_SLACK of the best, among settings within the false-cue limit."""
-    rows = [r for r in cues["rows"] if r["distance"] == "near" and r["gesture_recall"] is not None
-            and r["false_per_min"] is not None and r["false_per_min"] <= cues["max_false_per_min"]]
-    if not rows:
+def clip_share() -> dict | None:
+    """Faces classified and escalated over the video-clip runs."""
+    runs = [json.loads(p.read_text()) for p in sorted((ARTIFACTS / "clip_runs").glob("*.json"))]
+    if not runs:
         return None
-    best = max(r["gesture_recall"] for r in rows)
-    ok = [r for r in rows if r["gesture_recall"] >= best - HEAD_RECALL_SLACK]
-    pick = min(ok, key=lambda r: r["rate"] * stages[DETECT_STAGE[r["size"]]]["cpu_ms"])
-    return dict(pick, best_recall=best)
-
-
-def head_config(student: str, choice: dict) -> Config:
-    """The cascade with the detector at the chosen pose rate and input in ENGAGED."""
-    detect, rate = DETECT_STAGE[choice["size"]], float(choice["rate"])
-    engaged = ("capture", detect, "crop", f"cnn_{student}", "jpeg_crop_q90", "head_cues")
-    extra = max(0.0, rate - ENGAGED_HZ)  # detector-only ticks between classifications
-    return Config(f"cascade + head cues ({choice['size']}, {rate:g} Hz)", ("capture", "detect_scan_160x120"),
-                  engaged, "crop_jpeg_q90", "escalated", True,
-                  extra=(("capture", extra), (detect, extra), ("head_cues", extra)))
+    pairs = [(r["counts"].get("escalated", 0), r["counts"]["classified"]) for r in runs]
+    shares = [e / c for e, c in pairs]
+    return dict(clips=len(runs), classified=sum(c for _, c in pairs), escalated=sum(e for e, _ in pairs),
+                share=sum(e for e, _ in pairs) / sum(c for _, c in pairs), low=min(shares), high=max(shares))
 
 
 def ranking(rows: list[dict]) -> list[str]:
@@ -136,15 +130,17 @@ def main() -> None:
     escalated = analysis["cascade"][student]["at_tau_star"]["escalated"]
     sizes = bench["sizes_bytes"]
     base_k = {n: v for n, (v, _, _) in CONSTANTS.items()}
-    cfgs = configs(student)
-    head = None
-    if (ARTIFACTS / "cues.json").exists():
-        head = head_choice(json.loads((ARTIFACTS / "cues.json").read_text()), bench["threads_1"])
-        if head is not None:
-            cfgs.append(head_config(student, head))
+    stages = bench["threads_1"]
+    cfgs = [c for c in configs(student) if all(st in stages for st in (*c.scan, *c.engaged))]
+    skipped = [c.name for c in configs(student) if c not in cfgs]
+    if skipped:
+        print(f"skipped (stages missing from bench_pi.json, {bench.get('blend_error', 'not measured')}): {skipped}")
 
     rows = [power(c, bench, sizes, escalated, base_k) for c in cfgs]
     base_rank = ranking(rows)
+    clips = clip_share()
+    cascade = next(c for c in cfgs if c.name.startswith("cascade (CNN"))
+    on_clips = power(cascade, bench, sizes, clips["share"], base_k) if clips else None
     sens = []
     for name in base_k:
         for f in (0.5, 1.5):
@@ -163,6 +159,31 @@ def main() -> None:
     print("unchanged under every ±50% variation" if not flips else
           "changes under: " + ", ".join(f"{s['constant']}x{s['factor']}" for s in flips))
 
+    # Figures the paper quotes besides the table.
+    by = {r["config"]: r for r in rows}
+    stream, crop, cnn, cas = (by[n] for n in ("stream (baseline)", "crop-and-send", "on-device CNN",
+                                               "cascade (CNN -> companion)"))
+    tail_mw = 1000 * base_k["P_WIFI_ACTIVE"] * min(1.0, ENGAGED_HZ * base_k["T_TAIL"])
+    derived = dict(
+        engaged_ratio_stream_cascade=stream["engaged_mw"] / cas["engaged_mw"],
+        total_saving_cascade_vs_stream=1 - cas["total_w"] / stream["total_w"],
+        cascade_over_cnn_total_mw=1000 * (cas["total_w"] - cnn["total_w"]),
+        stream_tail_share=tail_mw / stream["engaged_mw"],  # part of streaming's power that is the assumed radio tail
+        # Share of time in conversation above which crop-and-send costs more than streaming.
+        crop_stream_break_even=(stream["engaged_mw"] - crop["scan_mw"]) / (crop["engaged_mw"] - crop["scan_mw"]),
+        # True if CNN < cascade < stream whatever the share of time in conversation.
+        order_holds_any_share=cnn["engaged_mw"] < cas["engaged_mw"] < stream["engaged_mw"])
+    # The display is on only in ENGAGED (during conversation).
+    on = SCENARIO["ENGAGED"]
+    oled_avg_w = on * DISPLAYS["oled"]["on_w"]
+    wh = next(iter(BATTERY_WH.values()))
+    display = dict(
+        DISPLAYS, cnn_engaged_mw=cnn["engaged_mw"], oled_avg_mw=1000 * oled_avg_w,
+        cascade_with_oled_marginal_mw=cas["marginal_mw"] + 1000 * oled_avg_w,
+        cascade_with_oled_minutes_lost=60 * (wh / cas["total_w"] - wh / (cas["total_w"] + oled_avg_w)))
+    print("display:", json.dumps({k: round(v, 2) for k, v in display.items() if isinstance(v, float)}))
+    print("derived:", json.dumps({k: (round(v, 3) if isinstance(v, float) else v) for k, v in derived.items()}))
+
     checks = []
     for path in map(Path, sys.argv[1:]):
         run = json.loads(path.read_text())
@@ -173,7 +194,7 @@ def main() -> None:
     (ARTIFACTS / "energy.json").write_text(json.dumps(dict(
         constants={n: dict(value=v, unit=u, source=s) for n, (v, u, s) in CONSTANTS.items()},
         scenario=SCENARIO, rates_hz=dict(scan=SCAN_HZ, engaged=ENGAGED_HZ), student=student,
-        escalated=escalated, rows=rows, sensitivity=sens, runs=checks, head=head), indent=1))
+        escalated=escalated, rows=rows, sensitivity=sens, runs=checks, clips=clips, cascade_on_clips=on_clips, skipped=skipped, derived=derived, display=display), indent=1))
 
 
 if __name__ == "__main__":

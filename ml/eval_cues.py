@@ -26,6 +26,7 @@ from __future__ import annotations
 import itertools
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -44,11 +45,10 @@ NEGATIVE = ("still", "talk", "away")
 TOLERANCE_S = 0.7  # a cue may arrive this long after its prompt ends
 
 
-def detect_session(name: str) -> dict[str, dict[str, np.ndarray]]:
-    """Largest face per frame, for both input sizes; cached."""
+def detect_video(video: Path, name: str) -> dict[str, dict[str, np.ndarray]]:
+    """Largest face per frame, for both input sizes; cached as `name`."""
     CACHE.mkdir(parents=True, exist_ok=True)
     cache = CACHE / f"{name}.npz"
-    video = SESSIONS / name / "video.avi"
     if cache.exists() and cache.stat().st_mtime > video.stat().st_mtime:
         z = np.load(cache)
         return {s: dict(found=z[f"{s}_found"], box=z[f"{s}_box"], pts=z[f"{s}_pts"]) for s in SIZES}
@@ -169,7 +169,7 @@ def main() -> None:
     for n in names:
         labels = json.loads((SESSIONS / n / "labels.json").read_text())
         times = np.array(json.loads((SESSIONS / n / "frames.json").read_text()))
-        det = detect_session(n)
+        det = detect_video(SESSIONS / n / "video.avi", n)
         if len(det["lores"]["found"]) != len(times):
             raise ValueError(f"{n}: {len(times)} timestamps but {len(det['lores']['found'])} frames decoded")
         data[n] = dict(times=times, det=det, segments=labels["segments"], distance=labels.get("distance", "near"))

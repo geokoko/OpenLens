@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from ml.data import ARTIFACTS, ROOT
+from ml.energy import clip_share
 
 PAPER = ROOT / "paper"
 MISSING = r"\textbf{??}"
@@ -61,7 +62,7 @@ def main() -> None:
     star = c["at_tau_star"] if c else {}
     n["TauStar"] = num(c["tau_star"], 2) if c else MISSING
     n["CascadeAcc"], n["CascadeFone"], n["CascadeMood"] = pct(star.get("acc")), pct(star.get("macro_f1")), pct(star.get("mood_acc"))
-    n["CascadeEscPct"] = pct(star.get("escalated"), 0)
+    n["CascadeEscPct"] = pct(star.get("escalated"))
     n["CascadeGain"] = num(100 * (star["acc"] - d["acc"]), 1) if star and d else MISSING
     if c:
         sel = c["selective_test"]
@@ -138,9 +139,10 @@ def main() -> None:
         hours = rows[names["Cnn"]]["hours"]
         n["HoursRayBanCnn"], n["HoursEnvisionCnn"] = (num(h, 1) for h in hours.values())
         flips = [s for s in e["sensitivity"] if not s["same"]]
-        order = ", ".join(r["config"] for r in sorted(e["rows"], key=lambda r: r["marginal_mw"]))
+        order = ", ".join(r["config"].replace("cascade (CNN -> companion)", "cascade").replace(" (baseline)", "")
+                          for r in sorted(e["rows"], key=lambda r: r["marginal_mw"]))
         n["SensitivitySentence"] = (
-            f"Ordered by marginal power the configurations rank {order}; this ranking is unchanged under every "
+            f"From lowest to highest marginal power the configurations rank: {order}. This ranking is unchanged under every "
             f"$\\pm$50\\% variation of the seven constants."
             if not flips else
             f"Ordered by marginal power the configurations rank {order}; the ranking changes only when "
@@ -148,40 +150,111 @@ def main() -> None:
     else:
         n["HoursRayBanCnn"] = n["HoursEnvisionCnn"] = n["SensitivitySentence"] = MISSING
 
-    # Head cues (ml/eval_cues.py, choice and cost from ml/energy.py).
-    c = load("cues.json")
-    head = e.get("head") if e else None
-    cue_rows = c["rows"] if c else []
-
-    def cue(size, rate, dist, key, digits=0):
-        r = next((r for r in cue_rows if r["size"] == size and r["rate"] == rate and r["distance"] == dist), None)
-        return MISSING if r is None or r[key] is None else (pct(r[key], digits) if key != "false_per_min" else num(r[key], 1))
-    sessions = c["sessions"] if c else {}
-    n["CueSessions"] = str(len(sessions)) if c else MISSING
-    n["CueMinutes"] = num(sum(v["seconds"] for v in sessions.values()) / 60, 0) if c else MISSING
-    n["CuePrompted"] = str(sum(r["prompted"] for r in cue_rows if r["size"] == "lores" and r["rate"] == 30)) if c else MISSING
-    n["CueMaxFalse"] = num(c["max_false_per_min"], 0) if c else MISSING
-    n["CueRecallLoresFour"] = cue("lores", 4, "near", "gesture_recall")
-    n["CueRecallLoresTen"] = cue("lores", 10, "near", "gesture_recall")
-    n["CueRecallMainTen"] = cue("main", 10, "near", "gesture_recall")
-    n["CueRecallLoresThirty"] = cue("lores", 30, "near", "gesture_recall")
-    n["CueRecallFarLoresTen"] = cue("lores", 10, "far", "gesture_recall")
-    n["CueRecallFarMainTen"] = cue("main", 10, "far", "gesture_recall")
-    if head:
-        names_size = {"lores": "$320\times240$", "main": "$640\times480$"}
-        n["HeadInput"], n["HeadRate"] = names_size[head["size"]], f"{head['rate']:g}"
-        n["HeadRecall"], n["HeadNod"], n["HeadShake"] = (pct(head[k], 0) for k in ("gesture_recall", "nod_recall", "shake_recall"))
-        n["HeadFalse"] = num(head["false_per_min"], 1)
-        n["HeadFacing"] = pct(head["facing_acc"], 0)
-        n["HeadApproach"] = pct(head["approach_recall"], 0) if head["approach_recall"] is not None else MISSING
-        hrow = next((r for r in e["rows"] if r["config"].startswith("cascade + head cues")), None)
-        n["HeadPow"] = num(hrow["marginal_mw"] - rows[names["Cascade"]]["marginal_mw"], 1) if hrow else MISSING
+    der = e.get("derived") if e else None
+    n["PowCascadeEngaged"] = row(names["Cascade"], "engaged_mw")
+    n["PowTotalStream"], n["PowTotalCascade"] = row(names["Stream"], "total_w", 2), row(names["Cascade"], "total_w", 2)
+    n["PowRatioEngaged"] = num(der["engaged_ratio_stream_cascade"], 1) if der else MISSING
+    n["PowTotalSavingPct"] = pct(der["total_saving_cascade_vs_stream"], 0) if der else MISSING
+    n["PowCascadeOverCnn"] = num(der["cascade_over_cnn_total_mw"], 0) if der else MISSING
+    n["PowStreamTailPct"] = pct(der["stream_tail_share"], 0) if der else MISSING
+    n["ScenarioBreakEvenPct"] = pct(der["crop_stream_break_even"], 0) if der else MISSING
+    for short in ("Cnn", "Cascade"):
+        hours = rows[names[short]]["hours"] if rows else None
+        n[f"MinRayBan{short}"] = num(60 * next(iter(hours.values())), 0) if hours else MISSING
+    if st and all(k in st for k in (*eng, cnn)):
+        n["PiDetectSharePct"] = pct(st["detect_engaged_320x240"]["cpu_ms"] / sum(st[k]["cpu_ms"] for k in (*eng, cnn)), 0)
     else:
-        for k in ("HeadInput", "HeadRate", "HeadRecall", "HeadNod", "HeadShake", "HeadFalse", "HeadFacing",
-                  "HeadApproach", "HeadPow"):
+        n["PiDetectSharePct"] = MISSING
+
+    # Displays considered for the text output (ml/energy.py).
+    dsp = e.get("display") if e else None
+    if dsp:
+        n["DispOledMw"], n["DispOledPrice"] = num(1000 * dsp["oled"]["on_w"], 0), f"{dsp['oled']['price_usd']:.2f}"
+        n["DispOledAvgMw"], n["PowCascadeDisp"] = num(dsp["oled_avg_mw"], 0), num(dsp["cascade_with_oled_marginal_mw"], 0)
+        n["DispOledMinLost"] = num(dsp["cascade_with_oled_minutes_lost"], 1)
+        n["DispMicroLowMw"], n["DispMicroMw"] = num(1000 * dsp["micro_oled"]["on_w_dim"], 0), num(1000 * dsp["micro_oled"]["on_w"], 0)
+        n["DispMicroPrice"] = f"{dsp['micro_oled']['price_usd']:.0f}"
+        n["PowCnnEngaged"] = num(dsp["cnn_engaged_mw"], 0)
+    else:
+        for k in ("DispOledMw", "DispOledPrice", "DispOledAvgMw", "PowCascadeDisp", "DispOledMinLost", "DispMicroLowMw",
+                  "DispMicroMw", "DispMicroPrice", "PowCnnEngaged"):
             n[k] = MISSING
+
+    # Paired tests of the cascade's gain (ml/significance.py).
+    sg = load("significance.json")
+    if sg:
+        sc, mo = sg["seven_class"], sg["mood"]["student_vs_cascade"]
+        n["SigGained"], n["SigLost"] = str(sc["student_vs_cascade"]["gained"]), str(sc["student_vs_cascade"]["lost"])
+        n["SigCILow"], n["SigCIHigh"] = (pct(v) for v in sc["gain_ci95"])
+        n["SigMoodP"] = num(mo["p"], 2)
+        n["SigEscStudent"], n["SigEscTeacher"] = pct(sg["on_escalated"]["student_acc"], 0), pct(sg["on_escalated"]["teacher_acc"], 0)
+    else:
+        for k in ("SigGained", "SigLost", "SigCILow", "SigCIHigh", "SigMoodP", "SigEscStudent", "SigEscTeacher"):
+            n[k] = MISSING
+
+    # Head cues: agreement with a full-rate reference on unlabelled clips (ml/eval_rates.py).
+    cr = load("cue_rates.json")
+    n["RateClips"] = str(len(cr["clips"])) if cr else MISSING
+    n["RateMinutes"] = num(cr["minutes"], 0) if cr else MISSING
+    n["RateRef"] = str(cr["reference_cues"]) if cr else MISSING
+    n["RateNods"] = str(sum(v["nods"] for v in cr["clips"].values())) if cr else MISSING
+    n["RateShakes"] = str(sum(v["shakes"] for v in cr["clips"].values())) if cr else MISSING
+
+    def kept(size, rate):
+        r = next((r for r in cr["rows"] if r["size"] == size and r["rate"] == rate), None) if cr else None
+        return MISSING if r is None else str(sum(v["kept"] for v in r["clips"].values()))
+    n["RateMainFour"], n["RateMainTen"], n["RateMainFifteen"] = kept("main", 4), kept("main", 10), kept("main", 15)
+    n["RateLoresAll"] = kept("lores", None)
+
+    # Cascade runs on video clips (device/glasses.py, artifacts/clip_runs/).
+    clips = clip_share()
+    n["ClipRuns"] = str(clips["clips"]) if clips else MISSING
+    n["ClipFaces"], n["ClipEscalated"] = (str(clips["classified"]), str(clips["escalated"])) if clips else (MISSING, MISSING)
+    n["ClipEscPct"] = pct(clips["share"]) if clips else MISSING
+    n["ClipEscLow"], n["ClipEscHigh"] = (pct(clips["low"]), pct(clips["high"], 0)) if clips else (MISSING, MISSING)
+    on_clips = e.get("cascade_on_clips") if e else None
+    n["PowCascadeClips"] = num(on_clips["marginal_mw"], 0) if on_clips else MISSING
     n["PiHeadCuesMs"] = p50("head_cues") if st else MISSING
     n["PiDetectLoresMs"], n["PiDetectMainMs"] = p50("detect_engaged_320x240"), p50("detect_full_640x480")
+    four = b["threads_4"]["detect_full_640x480"]["p50_ms"] if b else None
+    n["PiDetectMainFourMs"] = num(four, 0)
+    n["PiDetectMainFourHz"] = num(1000 / four, 1) if four else MISSING
+    n["PiPeakRssMB"] = num(b["peak_rss_mb"], 0) if b else MISSING
+    if b and "blend_error" in b:  # this route cannot run on the board: no numbers, not missing ones
+        for k in ("LatBlend", "CpuBlend", "PowBlend", "KBBlend"):
+            n[k] = "n/a"
+    for k in ("PiBlendshapesMs", "PiTreesMs"):
+        n.pop(k, None)
+
+    # Full 2-minute runs on the Pi (device/glasses.py, artifacts/pi_runs/). CPU
+    # time excludes the video replay, which stands in for the camera; the
+    # prediction is the per-stage benchmark times the number of faces or frames.
+    pi = {m: load(f"pi_runs/{m}.json") for m in ("stream", "crop", "cnn", "cascade")}
+    if st and all(pi.values()):
+        per_item = {"stream": ("yuv_to_bgr", "jpeg_frame_q80"), "crop": (*eng, "jpeg_crop_q90"), "cnn": (*eng, cnn)}
+        per_item["cascade"] = per_item["cnn"]
+        ratio = {}
+        for mode, r in pi.items():
+            tag = mode.capitalize()
+            measured = r["cpu_s"] - r["stages"]["replay"]["cpu_s"]
+            items = r["counts"].get("classified", r["counts"].get("frames_sent"))
+            predicted = items * sum(st[k]["cpu_ms"] for k in per_item[mode]) / 1000
+            n[f"Run{tag}Cpu"], n[f"Run{tag}CpuModel"] = num(measured, 1), num(predicted, 1)
+            ratio[mode] = measured / predicted
+        n["RunModelErrPct"] = num(100 * max(abs(ratio[m] - 1) for m in ("crop", "cnn", "cascade")), 0)
+        n["RunStreamCpuPct"] = num(100 / ratio["stream"], 0)
+        c_run = pi["cascade"]
+        n["RunStreamMB"] = num(pi["stream"]["payload_bytes"] / 1e6, 1)
+        n["RunCascadeKB"] = num(c_run["payload_bytes"] / 1e3, 0)
+        n["RunRatio"] = num(pi["stream"]["payload_bytes"] / c_run["payload_bytes"], 0)
+        n["RunFaces"], n["RunEscalated"] = str(c_run["counts"]["classified"]), str(c_run["counts"]["escalated"])
+        n["RunEscPct"] = pct(c_run["counts"]["escalated"] / c_run["counts"]["classified"])
+        n["RunReplyMs"], n["RunReplyPninetyfive"] = (num(c_run["stages"]["network"][k], 0) for k in ("p50_ms", "p95_ms"))
+        n["RunRss"] = num(c_run["peak_rss_mb"], 0)
+    else:
+        for k in ("RunModelErrPct", "RunStreamCpuPct", "RunStreamMB", "RunCascadeKB", "RunRatio", "RunFaces", "RunEscalated",
+                  "RunEscPct", "RunReplyMs", "RunReplyPninetyfive", "RunRss", "RunCascadeCpu", "RunCascadeCpuModel"):
+            n[k] = MISSING
 
     # Phone-side assistant feasibility (assistant/bench.py).
     ab = load("assistant_bench.json")
