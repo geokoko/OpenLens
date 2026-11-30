@@ -180,7 +180,7 @@ ResNet-18 teacher (companion) & \TeacherAccPM & \TeacherFone & \TeacherMood \\
 
 \section{Where to compute: measured trade-offs}
 
-We implemented all five partitions in one runtime and measured the four that run on the Pi Zero 2\,W. The camera module was not available for the measurements, so each of the four replays the same openly licensed video~\cite{wikitongues2026clips} of a person talking to the camera, in real time: all see identical input, and the camera's own capture, which its ISP writes to memory without the CPU, is counted as free. We measured each stage (one thread, \PiN{} repetitions; \cref{tab:ladder}). Of the \LatCnn\,ms per face, YuNet takes \PiDetectLoresMs\,ms (\PiDetectSharePct\%) and classification takes \PiCnnMs\,ms. Accuracy and escalation rates come from FER2013 on the desktop; latency, CPU time and payload sizes come from the Pi.
+We implemented all five partitions in one runtime and measured the four that run on the Pi Zero 2\,W. The camera module was not available for the measurements, so each of the four replays the same openly licensed video~\cite{wikitongues2026clips} of a person talking to the camera, in real time: all see identical input, and the camera's own capture, which its ISP writes to memory without the CPU, is counted as free. We measured each stage (one thread, \PiN{} repetitions; \cref{tab:ladder}). Of the \LatCnn\,ms per face, YuNet takes \PiDetectLoresMs\,ms (\PiDetectSharePct\%) and classification takes \PiCnnMs\,ms. Accuracy and escalation rates come from FER2013 on the desktop; on the Pi itself the deployed model scores \PiAcc\% on the same test set, with the desktop's answer on \PiAgreePct\% of the photos. Latency, CPU time and payload sizes come from the Pi.
 
 \begin{table*}[t]
 \centering
