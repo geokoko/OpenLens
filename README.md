@@ -86,12 +86,24 @@ Commons (CC BY / CC BY-SA; titles, licences and credits are in
 
 To measure head-cue accuracy, record prompted webcam sessions (the prompt
 times are the labels; recordings stay in `datasets/gestures/`, not committed).
-The paper does not use any:
+The paper scores one session with the default thresholds, tuning nothing:
 
 ```sh
 .venv/bin/python -m tests.test_cues                         # synthetic checks of the cue logic
 .venv/bin/python -m ml.record_gestures --session near1      # ~4 min, follow the prompts
+.venv/bin/python -m ml.validate_cues                        # default thresholds, no tuning (the paper's figures)
 .venv/bin/python -m ml.eval_cues                            # leave-one-session-out, per rate and input size
+```
+
+Expression accuracy on video uses RAVDESS (Livingstone and Russo, 2018;
+CC BY-NC-SA 4.0, not committed): actors saying a sentence with a stated
+expression. Download `Video_Speech_Actor_01.zip` to `_04.zip` from
+<https://zenodo.org/records/1188976> into `datasets/ravdess/zips/`, then:
+
+```sh
+.venv/bin/python -m ml.eval_video prepare          # 4 Hz, 640x480 frames and their labels
+.venv/bin/python -m ml.eval_video glasses 01 02 03 04   # on the Pi: copy datasets/ravdess/*.avi and frames.json there first
+.venv/bin/python -m ml.eval_video score            # larger model and cascade on the same crops
 ```
 
 Every choice (seed, INT8 recipe, tree count, cascade threshold) is made on

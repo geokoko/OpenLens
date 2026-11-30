@@ -374,6 +374,27 @@ def main() -> None:
         for k in ("CueValSeconds", "CueValFacing", "CueValApproach", "CueValApproachN", "CueValFalse", "CueValGestures", "CueValBestAny"):
             n[k] = MISSING
 
+    # Labelled video (RAVDESS) through the glasses' pipeline, ml/eval_video.py.
+    va = load("video_accuracy.json")
+    vid = ("VidActors", "VidClips", "VidFrames", "VidAcc", "VidMood", "VidAccClip", "VidTeacherAcc", "VidTeacherMood",
+           "VidCascadeAcc", "VidCascadeMood", "VidEscPct", "VidFarAcc", "VidMajorityMood", "VidActorMin", "VidActorMax",
+           "VidHappy", "VidNeutral", "VidFound")
+    if va:
+        near, far = va["conditions"]["near"], va["conditions"]["far"]
+        st, te, ca = near["student"], near["teacher"], near["cascade"]
+        n["VidActors"], n["VidClips"], n["VidFrames"] = str(len(va["actors"])), str(va["clips"]), str(va["frames"])
+        n["VidAcc"], n["VidMood"], n["VidAccClip"] = pct(st["acc7"], 0), pct(st["mood"], 0), pct(st["acc7_clip"], 0)
+        n["VidTeacherAcc"], n["VidTeacherMood"] = pct(te["acc7"], 0), pct(te["mood"], 0)
+        n["VidCascadeAcc"], n["VidCascadeMood"] = pct(ca["acc7"], 0), pct(ca["mood"], 0)
+        n["VidEscPct"], n["VidFarAcc"] = pct(near["escalated"], 0), pct(far["student"]["acc7"], 0)
+        n["VidMajorityMood"], n["VidFound"] = pct(near["majority_mood"], 0), pct(min(near["found"], far["found"]), 0)
+        n["VidActorMin"] = pct(min(st["acc7_by_actor"].values()), 0)
+        n["VidActorMax"] = pct(max(st["acc7_by_actor"].values()), 0)
+        n["VidHappy"], n["VidNeutral"] = pct(st["per_class"]["happy"], 0), pct(st["per_class"]["neutral"], 0)
+    else:
+        for k in vid:
+            n[k] = MISSING
+
     # The deployed model run on the Pi itself over the whole test split.
     pa = load("pi_accuracy.json")
     n["PiAcc"] = pct(pa["pi_acc"]) if pa else MISSING
