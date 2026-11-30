@@ -33,7 +33,7 @@ We propose OpenLens, open-source glasses for private AI assistance on inexpensiv
 
 Conversation is carried as much by faces as by words. People with low vision or blindness, autistic people who find expressions hard to read, and some people after a stroke have difficulty perceiving or interpreting these cues. They miss this non-verbal feedback every day, in shops, at school, at work and at home, and an assistant that supplies it can help. Wearable AI is becoming ordinary: Meta's Ray-Ban glasses now ship with a \SI{210}{\milli\ampere\hour} cell~\cite{meta2026battery}.
 
-We aim to bring AI assistance and eventually agents into daily life on inexpensive, low-power hardware while protecting wearers' and bystanders' privacy. Our open-source design uses off-the-shelf parts. Without taking out their phone, wearers could choose what the display shows, including answers, captions, translations and suggested replies. The microphone and camera would give the phone's open-weights language model context. We ask which steps the glasses should run to recognise expressions, group them by mood and detect when someone approaches, faces the wearer, nods or shakes their head. A tone could signal a mood change directly. We design for anyone who wants such an assistant, starting with people with communication difficulties. These users' needs and the HiPEAC Vision's emphasis on trustworthy, energy-efficient edge computing~\cite{hipeacvision2026} give us three requirements.
+We aim to bring AI assistance and eventually agents into daily life on inexpensive, low-power hardware while protecting wearers' and bystanders' privacy. Our open-source design uses off-the-shelf parts. Without taking out their phone, wearers could choose what the display shows, including answers, captions, translations and suggested replies. The microphone and camera would give the phone's open-weights language model context. We ask which steps the glasses should run to recognise expressions, group them by mood and detect when someone approaches, faces the wearer, nods or shakes their head. A tone could signal a mood change directly. We design for anyone who wants such an assistant, starting with people with communication difficulties. These users' needs give us three requirements.
 \begin{itemize}
   \item \textbf{Energy:} a glasses-sized battery must last for hours, so every joule spent on sensing, computing and radio must be justified.
   \item \textbf{Privacy:} the person being looked at has not consented to being recorded; as little image data as possible should leave the glasses.
@@ -54,7 +54,7 @@ We divide OpenLens into three parts (\cref{fig:design}). In our design, the \emp
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}[font=\scriptsize, lab/.style={align=left, inner sep=1pt}, lead/.style={black!70, thin}]
-  \node[anchor=south west, inner sep=0] (img) at (0,0) {\includegraphics[width=0.5\columnwidth]{figures/openlens_iso.png}};
+  \node[anchor=south west, inner sep=0] (img) at (0,0) {\includegraphics[width=0.74\columnwidth]{figures/openlens_iso.png}};
   \begin{scope}[x={(img.south east)}, y={(img.north west)}]
     \node[lab, anchor=west] (lbat) at (0.0,0.92) {battery};
     \draw[lead] (lbat.south) -- (0.16,0.71);
@@ -70,7 +70,7 @@ We divide OpenLens into three parts (\cref{fig:design}). In our design, the \emp
     \draw[lead] (lear.north) -- (0.857,0.42);
   \end{scope}
 \end{tikzpicture}
-\caption{Labelled three-quarter OpenSCAD rendering of our proposed 3D-printed frame. Only the Pi board and OLED panel outlines use actual dimensions. The board and battery occupy opposite temples for balance. We built and tested only the board (\cref{tab:status}). The phone link appears in \cref{fig:arch}.}
+\caption{OpenSCAD concept of the glasses. Only the Pi board and the OLED panel have real dimensions, and only the board is built (\cref{tab:status}).}
 \label{fig:design}
 \end{figure}
 
