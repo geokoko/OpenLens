@@ -95,16 +95,34 @@ The paper scores one session with the default thresholds, tuning nothing:
 .venv/bin/python -m ml.eval_cues                            # leave-one-session-out, per rate and input size
 ```
 
-Expression accuracy on video uses RAVDESS (Livingstone and Russo, 2018;
-CC BY-NC-SA 4.0, not committed): actors saying a sentence with a stated
-expression. Download `Video_Speech_Actor_01.zip` to `_04.zip` from
-<https://zenodo.org/records/1188976> into `datasets/ravdess/zips/`, then:
+Expression accuracy on video uses two sets of acted speech clips, neither
+committed: RAVDESS (Livingstone and Russo, 2018; CC BY-NC-SA 4.0, research use
+only; 24 actors) and CREMA-D (Cao et al., 2014; Open Database License; 91
+actors). The paper's video test set is RAVDESS actors 01 to 04, run on the Pi:
 
 ```sh
-.venv/bin/python -m ml.eval_video prepare          # 4 Hz, 640x480 frames and their labels
-.venv/bin/python -m ml.eval_video glasses 01 02 03 04   # on the Pi: copy datasets/ravdess/*.avi and frames.json there first
-.venv/bin/python -m ml.eval_video score            # larger model and cascade on the same crops
+.venv/bin/python -m ml.fetch_ravdess 1-4                        # MD5 checked, about 560 MB per actor
+.venv/bin/python -m ml.eval_video prepare ravdess 01 02 03 04   # 4 Hz, 640x480 frames and their labels
+.venv/bin/python -m ml.eval_video glasses ravdess 01 02 03 04   # on the Pi: copy datasets/ravdess/actor*.avi, actor*.json and meta.json there first
+.venv/bin/python -m ml.eval_video score                         # larger model and cascade on the same crops
 ```
+
+A model trained on photographs alone does poorly there. `ml.train_video`
+fine-tunes it on the video frames of other actors (the splits are in its
+docstring; a set that is not trained on is a cross-dataset test), and
+`ml.export_video` writes the INT8 file next to the photograph-only one:
+
+```sh
+.venv/bin/python -m ml.fetch_ravdess 5-24
+.venv/bin/python -m ml.fetch_cremad 1001-1091:5                 # every fifth actor, SHA-256 checked
+.venv/bin/python -m ml.eval_video prepare cremad 1001 1006 ...  # then `glasses cremad ...`, as above
+for s in 0 1 2; do .venv/bin/python -m ml.train_video --video ravdess cremad --seed $s; done
+.venv/bin/python -m ml.export_video --video ravdess cremad      # artifacts/deploy/student_v2_video_int8.onnx
+.venv/bin/python -m ml.eval_video glasses ravdess 01 02 03 04 --model artifacts/deploy/student_v2_video_int8.onnx --tag video
+.venv/bin/python -m ml.eval_video score --tag video
+```
+
+A model trained on RAVDESS inherits its non-commercial licence.
 
 Every choice (seed, INT8 recipe, tree count, cascade threshold) is made on
 the validation split (PublicTest); the test split (PrivateTest) is only
