@@ -109,18 +109,28 @@ actors). The paper's video test set is RAVDESS actors 01 to 04, run on the Pi:
 
 A model trained on photographs alone does poorly there. `ml.train_video`
 fine-tunes it on the video frames of other actors (the splits are in its
-docstring; a set that is not trained on is a cross-dataset test), and
-`ml.export_video` writes the INT8 file next to the photograph-only one:
+docstring; a set that is not trained on is a cross-dataset test).
+`ml.export_video` writes the video-trained models to `artifacts/deploy_video/`
+under the same file names as the photograph ones, and `ml.analyze_video`
+repeats the paper's comparison of the four ways to divide the work on video,
+for both sets of models:
 
 ```sh
 .venv/bin/python -m ml.fetch_ravdess 5-24
 .venv/bin/python -m ml.fetch_cremad 1001-1091:5                 # every fifth actor, SHA-256 checked
 .venv/bin/python -m ml.eval_video prepare cremad 1001 1006 ...  # then `glasses cremad ...`, as above
-for s in 0 1 2; do .venv/bin/python -m ml.train_video --video ravdess cremad --seed $s; done
-.venv/bin/python -m ml.export_video --video ravdess cremad      # artifacts/deploy/student_v2_video_int8.onnx
-.venv/bin/python -m ml.eval_video glasses ravdess 01 02 03 04 --model artifacts/deploy/student_v2_video_int8.onnx --tag video
-.venv/bin/python -m ml.eval_video score --tag video
+for a in student_v2 teacher; do for s in 0 1 2; do
+  .venv/bin/python -m ml.train_video --arch $a --video ravdess cremad --seed $s; done; done
+.venv/bin/python -m ml.train_video --summary                    # mean and range over seeds
+.venv/bin/python -m ml.export_video --video ravdess cremad      # artifacts/deploy_video/
+.venv/bin/python -m ml.analyze_video                            # glasses, cascade, every crop, every frame
+# the same two-minute runs as the paper's, with the video-trained models:
+.venv/bin/python -m server.companion --deploy artifacts/deploy_video
+.venv/bin/python -m device.glasses --mode cascade --tau 0.42 --cnn-model artifacts/deploy_video/student_v2_int8.onnx ...
 ```
+
+`ml.eval_video crops <set> <actors> --size 96` keeps the same face crops at 96
+pixels, and `ml.train_video --crop 96 --input 96` trains on them.
 
 A model trained on RAVDESS inherits its non-commercial licence.
 

@@ -18,6 +18,10 @@ Three steps, so that the glasses' part can run on the Pi itself:
 frames and keeps its results apart (glasses_NAME_<actor>.npz); `score --tag
 NAME` then writes artifacts/video_accuracy_NAME.json.
 
+`crops <dataset> <actors> --size 96` saves the same face crops at a higher
+resolution (crops96_<actor>.npz), for models that take more than FER2013's
+48x48 pixels; `load_frames(..., crop=96)` then returns those.
+
 The paper's test set is RAVDESS actors 01 to 04 (TEST), run on the Pi; nothing
 is tuned on it. ml/train_video.py trains on other actors.
 
@@ -110,12 +114,15 @@ def results_file(root: Path, actor: str, tag: str = "") -> Path:
     return root / (f"glasses_{tag}_{actor}.npz" if tag else f"glasses_{actor}.npz")
 
 
-def load_frames(actors, dataset: str = "ravdess", tag: str = "") -> dict:
+def load_frames(actors, dataset: str = "ravdess", tag: str = "", crop: int = 48) -> dict:
     """Labels and the glasses' outputs for the given actors, concatenated in order."""
     root = ROOTS[dataset]
     rows = [r for a in actors for r in rows_of(a, root)]
     parts = [np.load(results_file(root, a, tag)) for a in actors]
     out = {k: np.concatenate([p[k] for p in parts]) for k in ("found", "probs", "crops", "width")}
+    if crop != 48:  # the same faces at another resolution, with that run's own detections
+        big = [np.load(root / f"crops{crop}_{a}.npz") for a in actors]
+        out.update(crops=np.concatenate([b["crops"] for b in big]), found=np.concatenate([b["found"] for b in big]))
     out.update(
         y=np.array([r["y"] for r in rows]), calm=np.array([r["calm"] for r in rows]),
         strong=np.array([r["strong"] for r in rows]), actor=np.array([r["actor"] for r in rows]),
@@ -236,6 +243,38 @@ def glasses(dataset: str, actors: list[str], threads: int, model: Path | None = 
         print(f"actor {actor}: {n} frames in {time.time() - t0:.0f} s on {platform.machine()}", flush=True)
 
 
+def crops(dataset: str, actors: list[str], size: int) -> None:
+    """The glasses' detections again, keeping size x size crops (both face sizes)."""
+    from device.glasses import Detector, face_crop
+
+    root = ROOTS[dataset]
+    meta = json.loads((root / "meta.json").read_text())
+    det = Detector(4)
+    for actor in actors:
+        out = root / f"crops{size}_{actor}.npz"
+        if out.exists():
+            continue
+        n = len(rows_of(actor, root))
+        found, big = np.zeros((n, 2), bool), np.zeros((n, 2, size, size), np.uint8)
+        cap = cv2.VideoCapture(str(root / f"actor{actor}.avi"))
+        i = 0
+        while True:
+            ok, bgr = cap.read()
+            if not ok:
+                break
+            main = grey_main(bgr)
+            for c, img in enumerate((main, shrink(main, meta["shrink"]))):
+                d = det(cv2.resize(img, LORES_SIZE, interpolation=cv2.INTER_AREA))
+                if d is not None:
+                    found[i, c], big[i, c] = True, face_crop(img, d[0], size=size)
+            i += 1
+        cap.release()
+        if i != n:
+            raise RuntimeError(f"actor {actor}: read {i} frames, labels list {n}")
+        np.savez_compressed(out, found=found, crops=big)
+        print(f"actor {actor}: {n} frames, {size}x{size} crops", flush=True)
+
+
 def score(tag: str = "") -> None:
     from ml.data import CLASS_TO_MOOD
     from server.companion import Models
@@ -274,7 +313,7 @@ def score(tag: str = "") -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="step", required=True)
-    for step in ("prepare", "glasses"):
+    for step in ("prepare", "glasses", "crops"):
         p = sub.add_parser(step)
         p.add_argument("dataset", choices=ROOTS)
         p.add_argument("actors", nargs="+")
@@ -282,12 +321,16 @@ def main() -> None:
             p.add_argument("--threads", type=int, default=4)
             p.add_argument("--model", type=Path, help="classifier file to run instead of the deployed one")
             p.add_argument("--tag", default="", help="name for that model's results")
+        if step == "crops":
+            p.add_argument("--size", type=int, default=96)
     sub.add_parser("score").add_argument("--tag", default="")
     args = ap.parse_args()
     if args.step == "prepare":
         prepare(args.dataset, args.actors)
     elif args.step == "glasses":
         glasses(args.dataset, args.actors, args.threads, args.model, args.tag)
+    elif args.step == "crops":
+        crops(args.dataset, args.actors, args.size)
     else:
         score(args.tag)
 

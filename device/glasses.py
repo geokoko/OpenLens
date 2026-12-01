@@ -149,8 +149,8 @@ class Detector:
         return best[:4] * scale, float(best[14]), best[4:14] * scale
 
 
-def face_crop(main_grey: np.ndarray, box: np.ndarray, margin: float = 0.2) -> np.ndarray:
-    """Square crop around the box with a margin, resized to FER2013's 48x48."""
+def face_crop(main_grey: np.ndarray, box: np.ndarray, margin: float = 0.2, size: int = 48) -> np.ndarray:
+    """Square crop around the box with a margin, resized to size x size (FER2013's 48x48 by default)."""
     x, y, w, h = box
     side = max(w, h) * (1 + margin)
     cx, cy = x + w / 2, y + h / 2
@@ -161,7 +161,7 @@ def face_crop(main_grey: np.ndarray, box: np.ndarray, margin: float = 0.2) -> np
     if pad:
         main_grey = cv2.copyMakeBorder(main_grey, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
         x0, y0 = x0 + pad, y0 + pad
-    return cv2.resize(main_grey[y0:y0 + s, x0:x0 + s], (48, 48), interpolation=cv2.INTER_AREA)
+    return cv2.resize(main_grey[y0:y0 + s, x0:x0 + s], (size, size), interpolation=cv2.INTER_AREA)
 
 
 def softmax(z: np.ndarray) -> np.ndarray:

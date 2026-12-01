@@ -36,9 +36,9 @@ MAX_EVENT_BYTES = 64
 
 
 class Models:
-    def __init__(self) -> None:
+    def __init__(self, deploy: Path = DEPLOY) -> None:
         providers = ["CPUExecutionProvider"]
-        self.teacher = ort.InferenceSession(str(DEPLOY / "teacher_fp32.onnx"), providers=providers)
+        self.teacher = ort.InferenceSession(str(deploy / "teacher_fp32.onnx"), providers=providers)
         self.blend = joblib.load(DEPLOY / "blend.joblib")
         self.detector = Detector(threads=4)
         self.events: deque[tuple[float, str]] = deque(maxlen=20)  # (time.time(), cue)
@@ -105,8 +105,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=7000)
+    ap.add_argument("--deploy", type=Path, default=DEPLOY,
+                    help="directory with teacher_fp32.onnx (artifacts/deploy_video for the video-trained model)")
     args = ap.parse_args()
-    models = Models()
+    models = Models(args.deploy)
 
     async def run() -> None:
         server = await asyncio.start_server(lambda r, w: serve(models, r, w), args.host, args.port)

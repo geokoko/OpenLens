@@ -18,6 +18,10 @@ video sets trained on. Outputs in artifacts/:
   video_<arch>_<sets>_s<seed>.pt     selected weights
   video_<arch>_<sets>_s<seed>.json   history, and test results before and after
 
+`--crop 96` trains on the 96x96 face crops (`ml.eval_video crops`) instead of
+FER2013's 48x48, with the photographs enlarged to match, and `--input` sets the
+size the network sees; such runs carry a suffix like _c96i96 in their names.
+
   python -m ml.train_video --video ravdess cremad --seed 0
   python -m ml.train_video --summary     # every finished run, mean and range over seeds -> artifacts/video_training.json
 """
@@ -29,6 +33,7 @@ import json
 import math
 import time
 
+import cv2
 import numpy as np
 import torch
 import torch.nn as nn
@@ -44,9 +49,9 @@ SPLITS = {
 }
 
 
-def video_set(dataset: str) -> tuple[np.ndarray, np.ndarray]:
+def video_set(dataset: str, crop: int = 48) -> tuple[np.ndarray, np.ndarray]:
     """Crops and labels of every training frame with a face, both sizes; calm counts as neutral."""
-    d = load_frames(SPLITS[dataset]["train"], dataset)
+    d = load_frames(SPLITS[dataset]["train"], dataset, crop=crop)
     xs = [d["crops"][d["found"][:, c], c] for c in range(len(CONDITIONS))]
     ys = [d["y"][d["found"][:, c]] for c in range(len(CONDITIONS))]
     return np.concatenate(xs), np.concatenate(ys)
@@ -57,7 +62,8 @@ def summarise(arch: str) -> None:
     runs: dict[str, list[dict]] = {}
     for path in sorted(ARTIFACTS.glob(f"video_{arch}_*_s*.json")):
         r = json.loads(path.read_text())
-        runs.setdefault("+".join(r["video"]), []).append(r)
+        if r["arch"] == arch:  # student_v2 files also match the pattern of student
+            runs.setdefault("+".join(r["video"]) + r.get("variant", ""), []).append(r)
     if not runs:
         raise SystemExit(f"no finished runs for {arch}")
 
@@ -95,11 +101,14 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=20)
     ap.add_argument("--lr", type=float, default=5e-4)
     ap.add_argument("--batch", type=int, default=128)
+    ap.add_argument("--crop", type=int, default=48, help="side of the face crops trained and tested on")
+    ap.add_argument("--input", type=int, help="side of the network's input (default: the architecture's)")
     args = ap.parse_args()
     if args.summary:
         return summarise(args.arch)
     sets = sorted(set(args.video))
-    size, tta = ARCHS[args.arch].input, args.arch == "teacher"
+    size, tta = args.input or ARCHS[args.arch].input, args.arch == "teacher"
+    variant = "" if (args.crop, size) == (48, ARCHS[args.arch].input) else f"_c{args.crop}i{size}"
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -107,12 +116,15 @@ def main() -> None:
     gen = torch.Generator(device=dev).manual_seed(args.seed)
 
     fer = {s: load_split(s) for s in ("train", "val", "test")}
-    video_train = [video_set(s) for s in sets]
+    if args.crop != 48:  # photographs enlarged to the crop size, so that one tensor holds both
+        fer = {s: (np.stack([cv2.resize(im, (args.crop, args.crop), interpolation=cv2.INTER_CUBIC) for im in x]), y)
+               for s, (x, y) in fer.items()}
+    video_train = [video_set(s, args.crop) for s in sets]
     x_train = torch.from_numpy(np.concatenate([fer["train"][0]] + [x for x, _ in video_train])).to(dev)
     y_train = torch.from_numpy(np.concatenate([fer["train"][1]] + [y for _, y in video_train])).to(dev)
     fer_x = {s: torch.from_numpy(fer[s][0]).to(dev) for s in ("val", "test")}
-    val = {s: load_frames(SPLITS[s]["val"], s) for s in sets}
-    test = {s: load_frames(SPLITS[s]["test"], s) for s in SPLITS}
+    val = {s: load_frames(SPLITS[s]["val"], s, crop=args.crop) for s in sets}
+    test = {s: load_frames(SPLITS[s]["test"], s, crop=args.crop) for s in SPLITS}
 
     def probs(model: nn.Module, crops: np.ndarray) -> np.ndarray:
         return torch.softmax(predict(model, torch.from_numpy(crops).to(dev), size, tta), 1).cpu().numpy()
@@ -140,7 +152,7 @@ def main() -> None:
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, (s + 1) / warmup) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / total))))
     criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
-    name = f"video_{args.arch}_{'+'.join(sets)}_s{args.seed}"
+    name = f"video_{args.arch}_{'+'.join(sets)}{variant}_s{args.seed}"
     best, history = -1.0, []
     print(f"{name}: {len(fer['train'][1])} photographs + {sum(len(y) for _, y in video_train)} video frames; "
           f"before: FER val {before['fer_val']:.4f}, video val {before['video_val']}", flush=True)
@@ -172,7 +184,8 @@ def main() -> None:
     model.load_state_dict(torch.load(ARTIFACTS / f"{name}.pt", map_location=dev))
     after = report(model)
     (ARTIFACTS / f"{name}.json").write_text(json.dumps(dict(
-        arch=args.arch, seed=args.seed, epochs=args.epochs, lr=args.lr, video=sets, splits=SPLITS,
+        arch=args.arch, seed=args.seed, epochs=args.epochs, lr=args.lr, video=sets, variant=variant, crop=args.crop,
+        input=size, splits=SPLITS,
         video_frames=int(sum(len(y) for _, y in video_train)), history=history, before=before, after=after), indent=1))
     for label, r in (("before", before), ("after", after)):
         line = f"{name} {label}: FER2013 test {r['fer_test']:.1%}"

@@ -75,14 +75,16 @@ RECIPES = {
 }
 
 
-def quantise_int8(fp32: Path, out: Path, calib: np.ndarray, x_val: np.ndarray, y_val: np.ndarray) -> dict:
-    """Try every recipe, keep the best on validation at `out`; return all results."""
+def quantise_int8(fp32: Path, out: Path, calib: np.ndarray, x_val: np.ndarray, y_val: np.ndarray,
+                  recipes: dict | None = None) -> dict:
+    """Try every recipe (all of RECIPES unless given), keep the best on validation at `out`; return all results."""
+    recipes = RECIPES if recipes is None else recipes
     pre = out.with_suffix(".pre.onnx")
     quant_pre_process(str(fp32), str(pre))
     nodes = onnx.load(str(pre)).graph.node
     ends = [next(n.name for n in nodes if n.op_type == "Conv")] + [n.name for n in nodes if n.op_type == "Gemm"]
     results, best = {}, None
-    for name, recipe in RECIPES.items():
+    for name, recipe in recipes.items():
         kw = dict(recipe)
         if kw.pop("keep_ends", False):
             kw["nodes_to_exclude"] = ends
@@ -93,7 +95,7 @@ def quantise_int8(fp32: Path, out: Path, calib: np.ndarray, x_val: np.ndarray, y
         print(f"  int8 {name}: val {results[name]['val_acc']:.4f}", flush=True)
         if best is None or results[name]["val_acc"] > results[best]["val_acc"]:
             best = name
-    for name in RECIPES:
+    for name in recipes:
         cand = out.with_suffix(f".{name}.onnx")
         if name == best:
             cand.replace(out)
