@@ -281,6 +281,8 @@ def main() -> None:
     ap.add_argument("--tau-cue", type=float, default=0.0,
                     help="stay silent when the 3-mood confidence < tau-cue (as in ml/analyze.py selective)")
     ap.add_argument("--cnn-model", default=str(DEPLOY / "student_v2_int8.onnx"), help="ONNX student for cnn mode")
+    ap.add_argument("--crop", type=int, default=48, help="side of the face crop (classified locally and sent)")
+    ap.add_argument("--cnn-input", type=int, default=64, help="side of the local CNN's input")
     ap.add_argument("--source", default="picamera2", help="picamera2, a camera index, or a video file")
     ap.add_argument("--companion", help="host:port of the companion server (stream/crop/cascade)")
     ap.add_argument("--seconds", type=float, default=120)
@@ -315,7 +317,9 @@ def main() -> None:
     cam = Camera(args.source)
     detector = Detector(args.threads) if args.mode != "stream" else None
     local = args.local if args.mode == "cascade" else args.mode
-    cnn = CnnClassifier(args.threads, Path(args.cnn_model)) if local == "cnn" else None
+    if args.crop != 48 and (args.mode == "blend" or local == "blend"):
+        ap.error("--crop applies to the CNN; the blendshape model takes 48x48 crops")
+    cnn = CnnClassifier(args.threads, Path(args.cnn_model), args.cnn_input) if local == "cnn" else None
     blend = BlendClassifier(args.threads) if local == "blend" else None
     head = CueTracker() if pose_rate and args.mode != "stream" else None
     engaged_period = 1 / max(args.rate, pose_rate or 0)
@@ -381,7 +385,7 @@ def main() -> None:
                         next_tick = tick + engaged_period
                         continue
                     next_classify = max(next_classify + 1 / args.rate, tick + engaged_period / 2)
-                    crop = m.timed("crop", face_crop, main_grey, found[0])
+                    crop = m.timed("crop", face_crop, main_grey, found[0], 0.2, args.crop)
                     if cnn is not None:
                         probs = m.timed("cnn", cnn, crop)
                     elif blend is not None:  # `crop` mode has no local model

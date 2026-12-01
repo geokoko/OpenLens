@@ -207,19 +207,20 @@ def prepare(dataset: str, actors: list[str]) -> None:
                                                        shrink=FAR_FACE_PX / median, from_actors=actors)))
 
 
-def glasses(dataset: str, actors: list[str], threads: int, model: Path | None = None, tag: str = "") -> None:
+def glasses(dataset: str, actors: list[str], threads: int, model: Path | None = None, tag: str = "", crop: int = 48,
+            size: int = 64) -> None:
     from device.glasses import CnnClassifier, Detector, face_crop
 
     if (model is None) != (tag == ""):
         raise SystemExit("--model and --tag go together: the default model's results carry no tag")
     root = ROOTS[dataset]
     meta = json.loads((root / "meta.json").read_text())
-    det, clf = Detector(threads), CnnClassifier(threads, model) if model else CnnClassifier(threads)
+    det, clf = Detector(threads), CnnClassifier(threads, model, size) if model else CnnClassifier(threads)
     for actor in actors:
         n = len(rows_of(actor, root))
         found = np.zeros((n, 2), bool)
         probs = np.zeros((n, 2, 7), np.float32)
-        crops = np.zeros((n, 2, 48, 48), np.uint8)
+        crops = np.zeros((n, 2, crop, crop), np.uint8)
         width = np.zeros((n, 2), np.float32)
         cap = cv2.VideoCapture(str(root / f"actor{actor}.avi"))
         t0, i = time.time(), 0
@@ -232,8 +233,8 @@ def glasses(dataset: str, actors: list[str], threads: int, model: Path | None = 
                 d = det(cv2.resize(img, LORES_SIZE, interpolation=cv2.INTER_AREA))
                 if d is None:
                     continue
-                crop = face_crop(img, d[0])
-                found[i, c], crops[i, c], width[i, c], probs[i, c] = True, crop, d[0][2], clf(crop)
+                face = face_crop(img, d[0], size=crop)
+                found[i, c], crops[i, c], width[i, c], probs[i, c] = True, face, d[0][2], clf(face)
             i += 1
         cap.release()
         if i != n:
@@ -321,6 +322,8 @@ def main() -> None:
             p.add_argument("--threads", type=int, default=4)
             p.add_argument("--model", type=Path, help="classifier file to run instead of the deployed one")
             p.add_argument("--tag", default="", help="name for that model's results")
+            p.add_argument("--crop", type=int, default=48, help="side of the face crop that model takes")
+            p.add_argument("--input", type=int, default=64, help="side of that model's input")
         if step == "crops":
             p.add_argument("--size", type=int, default=96)
     sub.add_parser("score").add_argument("--tag", default="")
@@ -328,7 +331,7 @@ def main() -> None:
     if args.step == "prepare":
         prepare(args.dataset, args.actors)
     elif args.step == "glasses":
-        glasses(args.dataset, args.actors, args.threads, args.model, args.tag)
+        glasses(args.dataset, args.actors, args.threads, args.model, args.tag, args.crop, args.input)
     elif args.step == "crops":
         crops(args.dataset, args.actors, args.size)
     else:

@@ -36,8 +36,9 @@ MAX_EVENT_BYTES = 64
 
 
 class Models:
-    def __init__(self, deploy: Path = DEPLOY) -> None:
+    def __init__(self, deploy: Path = DEPLOY, crop: int = 48) -> None:
         providers = ["CPUExecutionProvider"]
+        self.crop = crop  # side of the face crop the larger model was trained on
         self.teacher = ort.InferenceSession(str(deploy / "teacher_fp32.onnx"), providers=providers)
         self.blend = joblib.load(DEPLOY / "blend.joblib")
         self.detector = Detector(threads=4)
@@ -68,7 +69,7 @@ class Models:
             found = self.detector(cv2.resize(grey, (320, 240), interpolation=cv2.INTER_AREA))
             if found is None:
                 return NO_FACE
-            probs = self.teacher_probs(face_crop(grey, found[0]))
+            probs = self.teacher_probs(face_crop(grey, found[0], size=self.crop))
         elif kind == MSG_EVENT:
             if len(payload) > MAX_EVENT_BYTES:
                 raise ValueError(f"event of {len(payload)} bytes")
@@ -107,8 +108,9 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=7000)
     ap.add_argument("--deploy", type=Path, default=DEPLOY,
                     help="directory with teacher_fp32.onnx (artifacts/deploy_video for the video-trained model)")
+    ap.add_argument("--crop", type=int, default=48, help="side of the face crop the larger model was trained on")
     args = ap.parse_args()
-    models = Models(args.deploy)
+    models = Models(args.deploy, args.crop)
 
     async def run() -> None:
         server = await asyncio.start_server(lambda r, w: serve(models, r, w), args.host, args.port)

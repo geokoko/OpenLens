@@ -21,6 +21,8 @@ video sets trained on. Outputs in artifacts/:
 `--crop 96` trains on the 96x96 face crops (`ml.eval_video crops`) instead of
 FER2013's 48x48, with the photographs enlarged to match, and `--input` sets the
 size the network sees; such runs carry a suffix like _c96i96 in their names.
+`--more` adds the other 72 CREMA-D actors to its training set (suffix _more);
+validation and test actors stay the same.
 
   python -m ml.train_video --video ravdess cremad --seed 0
   python -m ml.train_video --summary     # every finished run, mean and range over seeds -> artifacts/video_training.json
@@ -49,9 +51,18 @@ SPLITS = {
 }
 
 
-def video_set(dataset: str, crop: int = 48) -> tuple[np.ndarray, np.ndarray]:
+# Training actors beyond the table above, used with --more: every CREMA-D actor in no other split.
+MORE = {"cremad": [str(i) for i in range(1001, 1092) if str(i) not in sum(SPLITS["cremad"].values(), [])]}
+
+
+def variant_of(arch: str, crop: int, size: int, more: bool) -> str:
+    """Suffix that tells a run's files from the default run's."""
+    return ("" if (crop, size) == (48, ARCHS[arch].input) else f"_c{crop}i{size}") + ("_more" if more else "")
+
+
+def video_set(dataset: str, crop: int = 48, more: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Crops and labels of every training frame with a face, both sizes; calm counts as neutral."""
-    d = load_frames(SPLITS[dataset]["train"], dataset, crop=crop)
+    d = load_frames(SPLITS[dataset]["train"] + (MORE.get(dataset, []) if more else []), dataset, crop=crop)
     xs = [d["crops"][d["found"][:, c], c] for c in range(len(CONDITIONS))]
     ys = [d["y"][d["found"][:, c]] for c in range(len(CONDITIONS))]
     return np.concatenate(xs), np.concatenate(ys)
@@ -103,12 +114,13 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=128)
     ap.add_argument("--crop", type=int, default=48, help="side of the face crops trained and tested on")
     ap.add_argument("--input", type=int, help="side of the network's input (default: the architecture's)")
+    ap.add_argument("--more", action="store_true", help="also train on the CREMA-D actors in MORE")
     args = ap.parse_args()
     if args.summary:
         return summarise(args.arch)
     sets = sorted(set(args.video))
     size, tta = args.input or ARCHS[args.arch].input, args.arch == "teacher"
-    variant = "" if (args.crop, size) == (48, ARCHS[args.arch].input) else f"_c{args.crop}i{size}"
+    variant = variant_of(args.arch, args.crop, size, args.more)
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -119,7 +131,7 @@ def main() -> None:
     if args.crop != 48:  # photographs enlarged to the crop size, so that one tensor holds both
         fer = {s: (np.stack([cv2.resize(im, (args.crop, args.crop), interpolation=cv2.INTER_CUBIC) for im in x]), y)
                for s, (x, y) in fer.items()}
-    video_train = [video_set(s, args.crop) for s in sets]
+    video_train = [video_set(s, args.crop, args.more) for s in sets]
     x_train = torch.from_numpy(np.concatenate([fer["train"][0]] + [x for x, _ in video_train])).to(dev)
     y_train = torch.from_numpy(np.concatenate([fer["train"][1]] + [y for _, y in video_train])).to(dev)
     fer_x = {s: torch.from_numpy(fer[s][0]).to(dev) for s in ("val", "test")}

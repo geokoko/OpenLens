@@ -129,8 +129,19 @@ for a in student_v2 teacher; do for s in 0 1 2; do
 .venv/bin/python -m device.glasses --mode cascade --tau 0.42 --cnn-model artifacts/deploy_video/student_v2_int8.onnx ...
 ```
 
-`ml.eval_video crops <set> <actors> --size 96` keeps the same face crops at 96
-pixels, and `ml.train_video --crop 96 --input 96` trains on them.
+Larger face crops and more actors (the paper's models take FER2013's 48x48):
+
+```sh
+.venv/bin/python -m ml.fetch_cremad 1001-1091                    # all 91 actors
+.venv/bin/python -m ml.eval_video crops ravdess 01 02 ... --size 96   # the same faces at 96 pixels; also for cremad
+.venv/bin/python -m ml.train_video --video ravdess cremad --crop 96 --input 96 --more --seed 0
+.venv/bin/python -m ml.export_video --video ravdess cremad --crop 96 --inputs 96 112 --more   # artifacts/deploy_video_c96_more/
+# on the Pi: the three stages that change with the crop size, for ml.analyze_video's power figures
+.venv/bin/python -m device.bench_crop --image clips/marta_frame.png --crop 96 --input 96 \
+  --model artifacts/deploy_video_c96_more/student_v2_int8.onnx --out bench_pi_c96.json
+.venv/bin/python -m device.glasses --mode cnn --crop 96 --cnn-input 96 --cnn-model artifacts/deploy_video_c96_more/student_v2_int8.onnx ...
+.venv/bin/python -m server.companion --deploy artifacts/deploy_video_c96_more --crop 96
+```
 
 A model trained on RAVDESS inherits its non-commercial licence.
 
